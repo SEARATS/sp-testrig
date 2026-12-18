@@ -2,7 +2,7 @@
 
 Run each mod test plan on **both Hyper-V guests**, Windows 11 Pro (`RatsTestRig`) and Ubuntu Desktop with Proton (`RatsLinuxRig`). Use the same mod build, game version, and mission on each so the results can be compared. With one copy of Sea Power, finish the run and exit the game in one guest before starting it in the other. [Shared mission checklist](testing.md)
 
-Each mod's repo supplies its build steps, offline checks, and expected log lines. [Keel's testing guide](https://github.com/SEARATS/RatsSeaPowerKeel/blob/main/docs/how-to-test.md)
+Each mod's repo supplies its build steps, offline checks, and expected log lines. [Keel's testing guide](https://github.com/SEARATS/sp-rats-keel/blob/main/docs/how-to-test.md)
 
 ## Ground rules
 

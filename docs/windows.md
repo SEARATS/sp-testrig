@@ -41,7 +41,7 @@ Use `windows\setup.ps1 -Iso <path to ISO> -PromptForPassword` to choose and conf
    - To obtain full Ctrl-C and Ctrl-V functionality, change the test user's password to something known via the `windows\change-guest-password.ps1` script, then switch to Enhanced Session Mode and provide the password.
    - New rigs set Basic Session to 1920 × 1080. To apply that setting to an existing rig, shut it down and run `Set-VMVideo -VMName RatsTestRig -ResolutionType Single -HorizontalResolution 1920 -VerticalResolution 1080` from the host before starting it again.
    - in the VM: start Steam, sign in, install Sea Power, subscribe to [Keel](https://steamcommunity.com/sharedfiles/filedetails/?id=3835527459).
-   - run `KeelSetup.exe` from Keel's Workshop folder (Keel's [install steps](https://github.com/SEARATS/RatsSeaPowerKeel/blob/main/docs/install.md)).
+   - run `KeelSetup.exe` from Keel's Workshop folder (Keel's [install steps](https://github.com/SEARATS/sp-rats-keel/blob/main/docs/install.md)).
    - In the game, set the resolution to 1920 × 1080 in Options. In Mod Manager, enable Keel and the mods you want to test, then choose Accept > Restart.
    - new subscriptions must be ticked in the Mod Manager: a line written into `usersettings.ini` by hand is not enough.
 7. **Clean copy**: shut the VM down and run `windows\clean-copy.ps1 -Save -Yes`.

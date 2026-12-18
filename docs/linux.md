@@ -43,5 +43,5 @@ For an existing Linux Steam installation, these options keep your test files sep
 
 ## Known
 
-- Keel's Mods menu *Restart* starts the game without the launch option on Linux: start it from Steam instead ([Keel issue 4](https://github.com/SEARATS/RatsSeaPowerKeel/issues/4)).
+- Keel's Mods menu *Restart* starts the game without the launch option on Linux: start it from Steam instead ([Keel issue 4](https://github.com/SEARATS/sp-rats-keel/issues/4)).
 - A screensaver or screen lock stalls the game at "Starting the game's web view" until the screen wakes up: switch it off for test runs (Xfce: `xfconf-query -c xfce4-screensaver -p /saver/enabled -n -t bool -s false`).
