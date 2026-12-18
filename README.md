@@ -71,4 +71,4 @@ For an **existing Linux Steam installation**, follow the Linux guide to prepare 
 - The Linux rig uses the official BepInEx 5.4.23.2 Windows x64 archive and verifies its SHA-256. The Ubuntu VM caches that archive during first boot. The BepInEx project license at this release is MIT. [Release](https://github.com/BepInEx/BepInEx/releases/tag/v5.4.23.2) · [License at v5.4.23.2](https://github.com/BepInEx/BepInEx/blob/v5.4.23.2/LICENSE)
 - This repository uses the [R.A.T.S. Source License](LICENSE).
 
-[latest-release]: https://github.com/SEARATS/SeaPowerTestRig/releases/latest
+[latest-release]: https://github.com/SEARATS/sp-testrig/releases/latest
