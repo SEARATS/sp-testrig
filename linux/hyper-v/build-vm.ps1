@@ -15,6 +15,7 @@ param(
     [switch]$WaitForSteam,
     $TimeoutMinutes,
     [switch]$ShowInfo,
+    [switch]$NonInteractive,
     [Alias('?')][switch]$Help
 )
 $ErrorActionPreference = 'Stop'
@@ -45,6 +46,8 @@ Modes
   -Help       Prints this guide. You can also use -?, --help, /? or no arguments.
 
 Options
+  -NonInteractive      Skip build confirmation. Supply after the script path.
+                       Previews, checks, and inspection never create a VM.
   -Iso <path>          Ubuntu 26.04.1 Desktop amd64 ISO. Required for Build,
                        -DryRun and -CheckOnly. May be the first positional argument.
                        Quote paths that contain spaces.
@@ -84,8 +87,9 @@ Host requirements
 '@
 }
 
+$modeCount = $PSBoundParameters.Count - [int]$PSBoundParameters.ContainsKey('NonInteractive')
 if ($Help -or ($args.Count -eq 0 -and ($PSBoundParameters.Count -eq 0 -or
-    ($PSBoundParameters.Count -eq 1 -and $Iso -in '--help','/?')))) {
+    ($modeCount -eq 1 -and $Iso -in '--help','/?')))) {
     Show-Usage
     exit 0
 }
@@ -111,6 +115,7 @@ try {
             [Parameter(ParameterSetName='Build')][switch]$DryRun,
             [Parameter(ParameterSetName='Build')][switch]$WaitForSteam,
             [Parameter(ParameterSetName='Build')][ValidateRange(1,1440)][int]$TimeoutMinutes = 120,
+            [switch]$NonInteractive,
             [Parameter(ParameterSetName='Inspect')][switch]$ShowInfo
         )
         $hasExplicitRoot = $PSBoundParameters.ContainsKey('Root')
@@ -133,9 +138,6 @@ try {
         $media = Get-Item -LiteralPath $Iso
         if ($media -isnot [IO.FileInfo]) { throw "Expected an Ubuntu ISO file at $Iso." }
         $isoPath = $media.FullName
-        if ((Get-FileHash -LiteralPath $isoPath).Hash -ne '601e30fbf5d97759367c632e2c33630665039b7e2158fd068403da3ccf1bda1f') {
-            throw 'Expected the Canonical Ubuntu 26.04.1 Desktop amd64 ISO. Check the release SHA256SUMS.'
-        }
     }
 } catch {
     Write-Error "Invalid build input. $($_.Exception.Message)" -ErrorAction Continue
@@ -232,6 +234,13 @@ if ($ShowInfo) {
     return
 }
 
+. "$PSScriptRoot\..\..\hyper-v\interaction.ps1"
+function Assert-UbuntuMedia {
+    if ((Get-FileHash -LiteralPath $isoPath).Hash -ne '601e30fbf5d97759367c632e2c33630665039b7e2158fd068403da3ccf1bda1f') {
+        throw 'Expected the Canonical Ubuntu 26.04.1 Desktop amd64 ISO. Check the release SHA256SUMS.'
+    }
+}
+$mediaState = Get-RigFileState $isoPath
 $switchName = 'SeaPowerTestRig'
 . "$PSScriptRoot\..\..\hyper-v\rig-network.ps1"
 $network = Get-RigNetwork
@@ -241,6 +250,7 @@ if (!$CheckOnly) {
     if ((Get-VM | Where-Object Name -eq $Name) -or (Test-Path -LiteralPath $dir)) {
         throw "VM or build directory already exists: $Name, $dir. Choose a new name for a build. To inspect a registered rig, run .\linux\hyper-v\build-vm.ps1 -ShowInfo -Name $Name."
     }
+    if ($DryRun) { Assert-UbuntuMedia }
     if ($DryRun) { "Dry run for $Name" } else { "Build plan for $Name" }
     "Guest: Ubuntu 26.04.1 Desktop amd64, Generation 2, Secure Boot off, Basic Session 1920 x 1080"
     "Virtual CPUs: $Cores"
@@ -260,6 +270,7 @@ if (!$CheckOnly) {
     }
     "Build directory: $dir"
 }
+if ($CheckOnly) { Assert-UbuntuMedia }
 $query = Get-Command Get-VMHostPartitionableGpu,Get-VMPartitionableGpu -ErrorAction SilentlyContinue | Select-Object -First 1
 if (!$query) { throw 'Hyper-V GPU partition discovery is unavailable.' }
 $cards = @(& $query)
@@ -279,6 +290,11 @@ $selected = $matchesGpu[0]
 $infKey = "HKLM:\DRIVERS\DriverDatabase\DriverInfFiles\$($selected.Driver.InfName)"
 $folder = (Get-ItemProperty -LiteralPath $infKey -Name Active).Active
 if (!$folder -or $folder -ne [IO.Path]::GetFileName($folder)) { throw 'Invalid active DriverStore package name.' }
+if (!$CheckOnly) {
+    $waitPlan = if ($WaitForSteam) { "Monitor Steam for up to $TimeoutMinutes minutes." } else { 'Return after starting installation.' }
+    Confirm-RigAction "Create and start $Name in $dir from $isoPath with Secure Boot off. Allocate $Cores CPUs, $MemoryGiB GiB RAM, a $DiskGiB GiB disk, and 25% of $($selected.Driver.DeviceName). Use $switchName with LAN restrictions and host SSH. Generate installer media, password, and SSH keys using $WslDistro. Install Steam, GE-Proton, GPU support, and Keel prerequisites. Reboot automatically. Failed builds can leave files and a VM. $waitPlan" -NonInteractive:$NonInteractive
+    Assert-UbuntuMedia
+}
 & wsl.exe -d $WslDistro --exec xorriso -version | Out-Null
 if ($LASTEXITCODE) { throw "Install xorriso in the $WslDistro WSL distro." }
 $umd = if ($selected.Vendor -eq 'NVIDIA') {'libnvwgf2umx.so'} else {'amdxc64.so'}
@@ -288,6 +304,15 @@ foreach ($file in "/usr/lib/wsl/drivers/$folder/$umd",'/usr/lib/wsl/lib/libdxcor
 }
 "Verified ISO and selected $($selected.Driver.DeviceName), driver $($selected.Driver.DriverVersion), $folder"
 if ($CheckOnly) { return }
+Assert-RigUnchanged $mediaState (Get-RigFileState $isoPath) 'The Ubuntu ISO'
+Assert-RigUnchanged $network (Get-RigNetwork) 'The build network'
+$currentGpu = @(& $query | Where-Object Name -eq $selected.Card.Name)
+if ($currentGpu.Count -ne 1 -or (Get-ItemProperty -LiteralPath $infKey -Name Active).Active -ne $folder) {
+    throw 'The selected GPU or driver changed. Review the build settings.'
+}
+if ((Get-VM | Where-Object Name -eq $Name) -or (Test-Path -LiteralPath $dir)) {
+    throw 'The VM or build directory appeared during validation. Review the destination.'
+}
 [IO.Directory]::CreateDirectory($Root) | Out-Null
 $null = New-Item -ItemType Directory -Path $dir
 $buildInfo = [ordered]@{
@@ -322,6 +347,7 @@ $disk = Get-VMHardDiskDrive -VM $vm
 # The empty disk falls through to the DVD. After install, EFI boots the disk.
 Set-VMFirmware -VM $vm -EnableSecureBoot Off -BootOrder $disk,$dvd
 Set-VMVideo -VM $vm -ResolutionType Single -HorizontalResolution 1920 -VerticalResolution 1080
+$null = Get-RigTarget $Name $vm.Id
 $gpuArgs = @{VMName=$Name}
 if ($canSelect) { $gpuArgs.InstancePath = $selected.Card.Name }
 Add-VMGpuPartitionAdapter @gpuArgs
@@ -333,7 +359,7 @@ foreach ($resource in 'VRAM','Compute','Decode','Encode') {
     $limits["MinPartition$resource"] = [uint64]($limit * 0.8)
 }
 Set-VMGpuPartitionAdapter -VMName $Name @limits
-& "$PSScriptRoot\..\..\windows\network-rules.ps1" -Name $Name -AllowHostSsh | Out-Null
+& "$PSScriptRoot\..\..\windows\network-rules.ps1" -Name $Name -AllowHostSsh -NonInteractive -ExpectedVMId $vm.Id | Out-Null
 Start-VM -VM $vm
 "Setup summary for $Name"
 try { Write-RigSummary (Get-VM -Id $vm.Id) $paths }
@@ -342,6 +368,6 @@ catch { Write-Warning "Ubuntu installation started, but some VM settings could n
 "Show settings and paths later: .\linux\hyper-v\build-vm.ps1 -ShowInfo -Name $Name"
 if ($WaitForSteam) {
     'Host build took {0:hh\:mm\:ss}. Monitoring Ubuntu and Steam from VM startup.' -f $buildTimer.Elapsed
-    & "$PSScriptRoot\wait-steam.ps1" -Name $Name -Root $Root -TimeoutMinutes $TimeoutMinutes
+    & "$PSScriptRoot\wait-steam.ps1" -Name $Name -Root $Root -TimeoutMinutes $TimeoutMinutes -NonInteractive -ExpectedVMId $vm.Id
     'Total build time through Steam sign-in: {0:hh\:mm\:ss}' -f $buildTimer.Elapsed
 }

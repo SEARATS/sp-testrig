@@ -1,4 +1,6 @@
 # Host-side disk lifecycle shared by the rig-specific entry points (Windows PowerShell 5.1).
+. "$PSScriptRoot\interaction.ps1"
+
 function Get-RigPath([string]$Path) {
     $provider = $null
     $drive = $null
@@ -64,8 +66,27 @@ function Get-RigGenerations($Vault) {
     }
 }
 
+# Snapshot the selection before prompting. Never rediscover a broader cleanup set after a long copy.
+function Get-RigBaselineScope($VM,$Dir,$Credential,$Vault,$LegacyDisk) {
+    $disk = Get-RigPath (Get-RigDrive $VM).Path
+    $vhd = Get-VHD -Path $disk
+    $generations = @(Get-RigGenerations $Vault | ForEach-Object FullName)
+    $legacyId = if ($LegacyDisk -and [IO.File]::Exists((Get-RigPath $LegacyDisk))) {
+        [string](Get-VHD -Path $LegacyDisk).DiskIdentifier
+    }
+    $metadata = @($Credential,"$Credential.pending","$Dir\build-info.json","$Dir\working-disk.json","$Dir\disk-switch.json",$LegacyDisk)
+    foreach ($generation in $generations) {
+        $metadata += "$generation\manifest.json","$generation\disk.vhdx","$generation\tester.xml"
+    }
+    [ordered]@{
+        Id=[string]$VM.Id; Name=$VM.Name; State=[string]$VM.State; Directory=$VM.ConfigurationLocation
+        Disk=$disk; DiskId=[string]$vhd.DiskIdentifier; Parent=$vhd.ParentPath
+        LegacyId=$legacyId; Generations=$generations; Files=@(Get-RigFileState $metadata)
+    }
+}
+
 function Invoke-RigBaseline($VM,$Dir,$Credential,$Operation,[switch]$Apply,[string]$LegacyDisk,[switch]$LatestOnly,
-                            [scriptblock]$BeforeOffline,[scriptblock]$AfterSwitch) {
+                            [switch]$NonInteractive,[scriptblock]$BeforeOffline,[scriptblock]$AfterSwitch) {
     $id = $VM.Id
     $root = Split-Path $Dir -Parent
     $vault = Get-RigPath (Join-Path $root "clean\$id")
@@ -73,21 +94,44 @@ function Invoke-RigBaseline($VM,$Dir,$Credential,$Operation,[switch]$Apply,[stri
     $statePath = Get-RigPath (Join-Path $Dir 'working-disk.json')
     $drive = Get-RigDrive $VM
     $disk = Get-RigPath $drive.Path
-    if (!$Apply) {
-        "VM $($VM.Name) ($id), $($VM.State). Attached disk: $disk"
-        if (Test-Path -LiteralPath $journal) { "Interrupted disk switch: $journal. Repeat its operation with -Yes to recover."; return }
-        if ($Operation -eq 'Save') { "Would save a standalone baseline and encrypted credential in $vault and attach a fresh child." }
-        else {
-            $latest = Get-RigGenerations $vault | Select-Object -First 1
-            if ($latest) { "Would discard changes and attach a fresh child of $($latest.FullName)\disk.vhdx with its matching credential." }
-            elseif ($LegacyDisk -and [IO.File]::Exists($LegacyDisk)) { "Would restore legacy disk $LegacyDisk. Its save contains no credential." }
+    $scope = Get-RigBaselineScope $VM $Dir $Credential $vault $LegacyDisk
+    if ($scope.Disk -ne $disk) { throw 'The working disk changed. Preview again.' }
+    $pending = if ([IO.File]::Exists($journal)) { Read-RigJson $journal }
+    $generation = $pending.Generation
+    $plan = @("$Operation on $($VM.Name) ($id), $($VM.State). Attached disk: $disk")
+    if ($pending) {
+        $plan += "Interrupted disk switch: resume $($pending.Operation) generation $generation. Previous disk: $($pending.Old)"
+        if ($pending.Operation -ne $Operation -or $pending.VMId -ne [string]$id) {
+            if (!$Apply) { $plan; return }
+            throw "Resume the pending $($pending.Operation) for VM $($pending.VMId) first."
+        }
+    }
+    if ($Operation -eq 'Save') {
+        $plan += "Save a standalone baseline and $Credential in $vault and attach a fresh child."
+        if ($LatestOnly) {
+            $plan += 'Delete superseded Windows baselines and credentials, including any matching legacy disk.'
+            $plan += @($scope.Generations | Where-Object { (Split-Path $_ -Leaf) -ne $generation })
+            if ($scope.LegacyId) { $plan += "Legacy disk if its identity matches: $LegacyDisk" }
+        } else { $plan += 'Keep previous Ubuntu saves.' }
+    } else {
+        if (!$pending) {
+            if ($scope.Generations.Count) { $generation = Split-Path $scope.Generations[0] -Leaf }
+            elseif ($scope.LegacyId) { $generation = 'legacy' }
             else { throw "No saved baseline for $($VM.Name)." }
         }
-        "After verifying the switch, the helper will delete the previous working disk: $disk"
-        return
+        if ($generation -eq 'legacy') { $plan += "Restore legacy disk $LegacyDisk without a saved credential." }
+        else { $plan += "Discard changes, attach a fresh child of $vault\$generation\disk.vhdx, and replace $Credential with its saved copy." }
     }
+    $previousDisk = if ($pending) { $pending.Old } else { $disk }
+    $plan += "Delete the previous working disk after verification: $previousDisk"
+    if ($BeforeOffline) { $plan += 'Windows can be forced to stop. Unsaved work may be lost. Start Windows after the switch.' }
+    else { $plan += 'The VM must be off and will stay off.' }
+    if (!$Apply) { $plan; return }
+    Confirm-RigAction ($plan -join [Environment]::NewLine) -NonInteractive:$NonInteractive
     $lock = [IO.FileStream]::new((Get-RigPath "$Credential.lock"),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None,4096,[IO.FileOptions]::DeleteOnClose)
     try {
+        $current = Get-RigTarget $VM.Name $id
+        Assert-RigUnchanged $scope (Get-RigBaselineScope $current $Dir $Credential $vault $LegacyDisk) 'The disk operation'
         if (Test-Path -LiteralPath (Get-RigPath "$Credential.pending")) { throw 'Finish the pending password change with change-guest-password.ps1 -Resume.' }
         if ($BeforeOffline) { & $BeforeOffline $VM }
         Assert-RigOffline $VM $disk
@@ -111,12 +155,7 @@ function Invoke-RigBaseline($VM,$Dir,$Credential,$Operation,[switch]$Apply,[stri
                 if ($disk -ne $state.Child -or $vhd.ParentPath -ne $state.Parent) { throw 'Working disk or parent differs from the registered baseline.' }
             } elseif ($vhd.ParentPath) { throw 'Unrecognized differencing disk. Expected the original standalone VHDX.' }
             $gen = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffffffZ')
-            if ($Operation -eq 'Restore') {
-                $latest = Get-RigGenerations $vault | Select-Object -First 1
-                if ($latest) { $gen = $latest.Name }
-                elseif ($LegacyDisk -and [IO.File]::Exists($LegacyDisk)) { $gen = 'legacy' }
-                else { throw "No saved baseline for $($VM.Name)." }
-            }
+            if ($Operation -eq 'Restore') { $gen = $generation }
             $job = [ordered]@{VMId=[string]$id; Operation=$Operation; Generation=$gen; Token=[guid]::NewGuid().ToString()
                 Old=$disk; OldDiskId=[string]$vhd.DiskIdentifier; Lineage=$lineage}
             Write-RigJson $journal $job
@@ -153,6 +192,14 @@ function Invoke-RigBaseline($VM,$Dir,$Credential,$Operation,[switch]$Apply,[stri
                 (Get-FileHash -LiteralPath $savedCred).Hash -ne $record.CredentialSHA256) { throw 'Baseline identity or credential checksum mismatch.' }
             if (($Operation -eq 'Restore' -or $resuming) -and (Get-FileHash -LiteralPath $parent).Hash -ne $record.DiskSHA256) { throw 'Baseline disk checksum mismatch.' }
         } elseif ([string](Get-VHD -Path $parent).DiskIdentifier -ne $job.Lineage) { throw 'Legacy clean disk identifier mismatch.' }
+        # Recheck after copying or hashing. Only our own new generation may have appeared.
+        $reviewed = @($scope.Generations)
+        if ($Operation -eq 'Save' -and $folder -notin $reviewed) { $reviewed = @($folder) + $reviewed }
+        $found = @(Get-RigGenerations $vault | ForEach-Object FullName)
+        Assert-RigUnchanged @($reviewed | Sort-Object) @($found | Sort-Object) 'The selected baselines'
+        $current = Get-RigTarget $scope.Name $id
+        Assert-RigOffline $current $disk
+        Assert-RigPrivate $id @($old,$child)
         if ($disk -eq $old) {
             if ([string]$vhd.DiskIdentifier -ne $job.OldDiskId) { throw 'Original disk identity changed.' }
             (Get-Item -LiteralPath $parent).IsReadOnly = $true
@@ -175,19 +222,24 @@ function Invoke-RigBaseline($VM,$Dir,$Credential,$Operation,[switch]$Apply,[stri
             [IO.File]::Delete($old)
         }
         if ($LatestOnly -and $Operation -eq 'Save') {
-            if ($LegacyDisk -and [IO.File]::Exists((Get-RigPath $LegacyDisk)) -and [string](Get-VHD -Path $LegacyDisk).DiskIdentifier -eq $job.Lineage) {
+            $expected = @($scope.Generations | Where-Object { $_ -ne $folder })
+            $actual = @(Get-RigGenerations $vault | Where-Object FullName -ne $folder | ForEach-Object FullName)
+            Assert-RigUnchanged $expected $actual 'The baseline cleanup list'
+            $currentLegacy = if ($LegacyDisk -and [IO.File]::Exists((Get-RigPath $LegacyDisk))) { [string](Get-VHD -Path $LegacyDisk).DiskIdentifier }
+            Assert-RigUnchanged $scope.LegacyId $currentLegacy 'The legacy disk'
+            if ($currentLegacy -and $currentLegacy -eq $job.Lineage) {
                 Assert-RigPrivate $id @($LegacyDisk)
                 (Get-Item -LiteralPath $LegacyDisk).IsReadOnly = $false
                 [IO.File]::Delete($LegacyDisk)
             }
-            foreach ($previous in Get-RigGenerations $vault | Where-Object FullName -ne $folder) {
-                $oldManifest = Read-RigJson (Join-Path $previous.FullName 'manifest.json')
+            foreach ($previous in $expected) {
+                $oldManifest = Read-RigJson (Join-Path $previous 'manifest.json')
                 if ($oldManifest.VMId -ne [string]$id) { throw 'Unexpected VM in baseline directory.' }
-                $oldParent = Get-RigPath (Join-Path $previous.FullName 'disk.vhdx')
+                $oldParent = Get-RigPath (Join-Path $previous 'disk.vhdx')
                 Assert-RigPrivate $id @($oldParent)
                 if ([IO.File]::Exists($oldParent)) { (Get-Item -LiteralPath $oldParent).IsReadOnly = $false }
-                foreach ($leaf in 'disk.vhdx','tester.xml','manifest.json') { [IO.File]::Delete((Get-RigPath (Join-Path $previous.FullName $leaf))) }
-                [IO.Directory]::Delete($previous.FullName)
+                foreach ($leaf in 'disk.vhdx','tester.xml','manifest.json') { [IO.File]::Delete((Get-RigPath (Join-Path $previous $leaf))) }
+                [IO.Directory]::Delete($previous)
             }
         }
         [IO.File]::Delete($journal)

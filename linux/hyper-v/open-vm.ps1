@@ -4,8 +4,8 @@ param(
     [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$')][string]$Name = 'RatsLinuxRig',
     [ValidateNotNullOrEmpty()][string]$Root,
     [ValidatePattern('^[^"/\\\r\n]+$')][string]$WslDistro = 'Ubuntu',
-    [ValidateRange(0,100)][int]$VolumePercent = 100
-)
+    [ValidateRange(0,100)][int]$VolumePercent = 100, [switch]$NonInteractive)
+if ($NonInteractive) { throw 'VMConnect requires an interactive session. Omit -NonInteractive to open it.' }
 $ErrorActionPreference = 'Stop'
 
 # A native byte stream keeps PCM intact on Windows PowerShell 5.1.

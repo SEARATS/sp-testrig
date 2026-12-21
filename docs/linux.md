@@ -15,6 +15,8 @@ For Linux versions, Proton versions, and setup commands covered by testing, see 
 
 ## Steps
 
+Review the game directory and affected Steam accounts. Installation, removal, and launch option changes ask once before downloads or writes. Press Enter to cancel. Authorized automation can use `./linux/rig.sh install -NonInteractive` or `--non-interactive`. Use `status` first to check the installation. The guest Proton profile explicitly uses unattended `install-files`, which leaves launch options alone.
+
 Run `./linux/rig.sh --help` for the command list and examples. Running it without arguments also prints the guide. Use `status` for the installation report.
 
 1. `chmod +x linux/rig.sh`

@@ -1,6 +1,6 @@
 # Remove only inventoried files, after verifying their absolute paths and other VM registrations.
 # Keep the receipt outside the build folder so an interrupted retirement can be retried by ID.
-function Invoke-RigRetirement($VM,[guid]$Id,$Name,$Dir,$Credential,$GeneratedIso,[string]$SourceIso,[string]$LegacyDisk,[switch]$Apply) {
+function Get-RigRetirementPlan($VM,[guid]$Id,$Name,$Dir,$Credential,$GeneratedIso,[string]$SourceIso,[string]$LegacyDisk) {
     $root = Get-RigPath (Split-Path $Dir -Parent)
     $vault = Get-RigPath (Join-Path $root "clean\$Id")
     $receipt = Get-RigPath (Join-Path $root ".retire-$Id.json")
@@ -33,7 +33,7 @@ function Invoke-RigRetirement($VM,[guid]$Id,$Name,$Dir,$Credential,$GeneratedIso
         $keep = @($SourceIso)
         $keep += @(Get-VMDvdDrive -VM $VM | Where-Object { $_.Path -and $_.Path -ne $GeneratedIso } | ForEach-Object Path)
         $lineage = if ($job) { $job.Lineage } elseif ($state) { $state.Lineage } else { [string]$vhd.DiskIdentifier }
-        $plan = @{Name=$Name; VMId=[string]$Id; Dir=$Dir; Disk=$disk; DiskId=[string]$vhd.DiskIdentifier; Keep=$keep; Lineage=$lineage
+        $plan = [ordered]@{Name=$Name; VMId=[string]$Id; Dir=$Dir; Disk=$disk; DiskId=[string]$vhd.DiskIdentifier; Keep=$keep; Lineage=$lineage
             PreviousDisk=$job.Old; PreviousId=$job.OldDiskId; SwitchToken=$job.Token; Configuration=$VM.ConfigurationLocation}
     }
     $files = [Collections.Generic.List[string]]::new()
@@ -88,9 +88,28 @@ function Invoke-RigRetirement($VM,[guid]$Id,$Name,$Dir,$Credential,$GeneratedIso
         if ($p -and [IO.File]::Exists((Get-RigPath $p)) -and !$files.Contains($p)) { $files.Add($p) }
     }
     if ($plan.Keep | Where-Object { $_ -and $files -contains $_ }) { throw 'Removal includes source media.' }
-    "Retire $Name ($Id). Dedicated directories: $Dir and $vault. Files:"
-    $files
-    if (!$Apply) { "Preview only. Shut down the VM and repeat with -VMId $Id -Yes."; return }
+    [ordered]@{
+        Plan=$plan; ActualConfiguration=$VM.ConfigurationLocation; Files=$files.ToArray(); Directories=$directories.ToArray(); Vault=$vault
+        Receipt=$receipt; HasReceipt=$hasReceipt; SwitchChild=$switchChild
+        Registered=[bool]$VM; State=[string]$VM.State; Metadata=@(Get-RigFileState ($files.ToArray() + $receipt))
+    }
+}
+
+function Invoke-RigRetirement($VM,[guid]$Id,$Name,$Dir,$Credential,$GeneratedIso,[string]$SourceIso,[string]$LegacyDisk,
+                              [switch]$Apply,[switch]$NonInteractive) {
+    $target = @{Id=$Id;Name=$Name;Dir=$Dir;Credential=$Credential;GeneratedIso=$GeneratedIso;SourceIso=$SourceIso;LegacyDisk=$LegacyDisk}
+    $scope = Get-RigRetirementPlan -VM $VM @target
+    $plan = $scope.Plan
+    $vault = $scope.Vault
+    $external = $plan.Disk
+    $receipt = $scope.Receipt
+    $files = $scope.Files
+    $summary = @("Retire $Name ($Id). Unregister the VM and its legacy network task. Delete the working disk, baselines, credentials, generated media, and any inventoried keys.",
+        "Dedicated directories: $Dir and $vault. Keep source media. Delete these files permanently:")
+    if ($LegacyDisk) { $summary += "Full retirement includes a matching legacy disk at $LegacyDisk." }
+    $summary += $files
+    if (!$Apply) { $summary; "Preview only. Shut down the VM and repeat with -VMId $Id -Yes."; return }
+    Confirm-RigAction ($summary -join [Environment]::NewLine) -NonInteractive:$NonInteractive
     # Also protect configuration trees of other VMs registered under either dedicated directory.
     foreach ($other in Get-VM | Where-Object Id -ne $Id) {
         foreach ($p in $other.ConfigurationLocation,$other.SnapshotFileLocation,$other.SmartPagingFilePath) {
@@ -101,22 +120,26 @@ function Invoke-RigRetirement($VM,[guid]$Id,$Name,$Dir,$Credential,$GeneratedIso
             }
         }
     }
-    Assert-RigPrivate $Id $files.ToArray()
+    Assert-RigPrivate $Id $files
     if ($VM) { Assert-RigOffline $VM $external }
     $lock = $null
     try {
         if ([IO.Directory]::Exists((Split-Path $Credential -Parent))) {
             $lock = [IO.FileStream]::new((Get-RigPath "$Credential.lock"),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None,4096,[IO.FileOptions]::DeleteOnClose)
         }
+        $registered = @(Get-VM | Where-Object { $_.Name -eq $Name -or $_.Id -eq $Id })
+        if ($registered.Count -ne [int]$scope.Registered) { throw 'The registration changed. Preview retirement again.' }
+        $current = Get-RigRetirementPlan -VM $registered[0] @target
+        Assert-RigUnchanged $scope $current 'The retirement inventory'
         if ($VM) {
             Assert-RigOffline $VM $external
-            if (!$hasReceipt) { Write-RigJson $receipt $plan }
+            if (!$scope.HasReceipt) { Write-RigJson $receipt $plan }
             Remove-VM -VM $VM -Force
         }
         . "$PSScriptRoot\network-task.ps1"
         Unregister-RigNetworkTask $Id
         # If retirement is interrupted, a surviving child still needs its parent to validate its identity on retry.
-        $orderedFiles = @($external,$switchChild,$plan.PreviousDisk) + $files.ToArray()
+        $orderedFiles = @($external,$scope.SwitchChild,$plan.PreviousDisk) + $files
         foreach ($file in ($orderedFiles | Where-Object { $_ -and $files -contains $_ } | Select-Object -Unique)) {
             if ([IO.File]::Exists((Get-RigPath $file))) {
                 if ([IO.File]::GetAttributes($file) -band [IO.FileAttributes]::ReadOnly) {
@@ -126,7 +149,7 @@ function Invoke-RigRetirement($VM,[guid]$Id,$Name,$Dir,$Credential,$GeneratedIso
             }
         }
     } finally { if ($lock) { $lock.Dispose() } }
-    foreach ($p in $directories) {
+    foreach ($p in $scope.Directories) {
         if ([IO.Directory]::Exists((Get-RigPath $p)) -and !(Get-ChildItem -Force -LiteralPath $p)) { [IO.Directory]::Delete($p) }
     }
     $cleanRoot = Get-RigPath (Split-Path $vault -Parent)

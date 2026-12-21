@@ -1,19 +1,30 @@
 # Run on the Windows host as the user who built the running Ubuntu rig.
+# -NonInteractive requires a SecureString -NewPassword or a pending change with -Resume.
 [CmdletBinding(DefaultParameterSetName = 'Change')]
 param(
     [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$')][string]$Name = 'RatsLinuxRig',
     [string]$Root = (Join-Path $HOME 'RatsLinuxRig'),
     [securestring]$CurrentPassword,
     [Parameter(ParameterSetName = 'Change')][securestring]$NewPassword,
-    [Parameter(Mandatory, ParameterSetName = 'Resume')][switch]$Resume
+    [Parameter(ParameterSetName = 'Resume')][switch]$Resume,
+    [switch]$NonInteractive
 )
 $ErrorActionPreference = 'Stop'
-$vm = Get-VM -Name $Name
+. "$PSScriptRoot\..\..\hyper-v\interaction.ps1"
+if (!$Resume -and !$NewPassword -and $NonInteractive) { throw 'Supply -NewPassword as a SecureString or use -Resume.' }
+if ($PSBoundParameters.ContainsKey('NewPassword') -and !$NewPassword.Length) { throw 'The new password cannot be empty.' }
+$vm = Get-RigTarget $Name
 if ($vm.State -ne 'Running') { throw "Start $Name before changing its password." }
 $path = (Get-Item -LiteralPath (Join-Path (Join-Path $Root $Name) 'tester.xml')).FullName
 $pending = "$path.pending"
+if ($Resume -ne (Test-Path -LiteralPath $pending)) { throw 'Use -Resume only when a pending change exists.' }
+$before = Get-RigFileState @($path,$pending)
+$action = if ($Resume) { 'Resume the pending change to' } else { 'Change' }
+Confirm-RigAction "$action the tester password on Ubuntu $Name ($($vm.Id)). Replace $path after verification." -NonInteractive:$NonInteractive
+if (!$Resume -and !$NewPassword) { $NewPassword = Read-RigPassword }
+if ((Get-RigTarget $Name $vm.Id).State -ne 'Running') { throw "Restart $Name and review the password change." }
 $guest = Join-Path $PSScriptRoot 'guest.ps1'
-$rig = @{Name = $Name; Root = $Root}
+$rig = @{Name = $Name; Root = $Root; NonInteractive = $true; ExpectedVMId = $vm.Id}
 
 function Test-GuestPassword([securestring]$Password) {
     # SSH authenticates the per-build key. su separately checks the local
@@ -27,6 +38,7 @@ $lock = [IO.FileStream]::new("$path.lock", [IO.FileMode]::OpenOrCreate, [IO.File
     [IO.FileShare]::None, 4096, [IO.FileOptions]::DeleteOnClose)
 $recoverable = $false
 try {
+    Assert-RigUnchanged $before (Get-RigFileState @($path,$pending)) 'The credential or pending change'
     if (Test-Path -LiteralPath (Join-Path (Split-Path $path) 'disk-switch.json')) {
         throw 'Finish the interrupted clean-copy operation before changing the password.'
     }
@@ -47,15 +59,6 @@ try {
         $recoverable = $true
     } else {
         if (Test-Path -LiteralPath $pending) { throw 'A pending change exists. Run this script with -Resume.' }
-        if (!$PSBoundParameters.ContainsKey('NewPassword')) {
-            $NewPassword = Read-Host 'New Ubuntu password for tester' -AsSecureString
-            $confirmation = Read-Host 'Confirm new password' -AsSecureString
-            if (![string]::Equals([Net.NetworkCredential]::new('', $NewPassword).Password,
-                    [Net.NetworkCredential]::new('', $confirmation).Password, [StringComparison]::Ordinal)) {
-                throw 'The passwords do not match.'
-            }
-        }
-        if (!$NewPassword -or !$NewPassword.Length) { throw 'The new password cannot be empty.' }
         $replacement = [pscredential]::new('tester', $NewPassword)
         $plain = $replacement.GetNetworkCredential().Password
         try {

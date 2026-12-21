@@ -60,6 +60,18 @@ For an **existing Linux Steam installation**, follow the Linux guide to prepare 
 ./linux/rig.sh install
 ```
 
+## Confirming changes and running unattended
+
+High-impact commands show their target and consequences before work starts. Only `y` or `yes` proceeds. Enter cancels. Review the network with `-Preview`, builds with `-DryRun`, and disk operations without `-Yes`. Checks, inspection, and previews never ask for confirmation. If the target changes, review it again before retrying.
+
+For authorized automation, pass **`-NonInteractive` after the script path**. Missing required inputs and prompt-only options fail immediately. The PowerShell host's own flag goes before `-File` and cannot authorize script actions. This example still previews.
+
+```powershell
+powershell.exe -NoProfile -NonInteractive -File .\windows\clean-copy.ps1 -Restore -NonInteractive
+```
+
+**Compatibility change.** Both clean-copy scripts now ask even with `-Yes`. Update unattended execution to `-Yes -NonInteractive`. Retirement also requires the exact `-VMId` from the preview. The switch preserves validation, ownership checks, warnings, and errors. See [agent guidance](docs/agent-testing.md) and [Linux commands](docs/linux.md).
+
 ## Keep in mind
 
 - To play Sea Power on the host and in the VM at the same time, use two Steam accounts with two available copies of the game. A Steam Family can share one copy for play at different times. [Steam Families FAQ](https://help.steampowered.com/en/faqs/view/054C-3167-DD7F-49D4)

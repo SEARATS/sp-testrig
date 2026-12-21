@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Sets or removes Sea Power's Steam launch option in every Steam user's localconfig.vdf.
 
-    python3 launch_option.py set|unset <steam root> [<steam root> ...]
+    python3 launch_option.py set|unset [-NonInteractive] <steam root> [<steam root> ...]
 
 Steam keeps the option in userdata/<id>/config/localconfig.vdf under
 UserLocalConfigStore > Software > Valve > Steam > apps > 1286220 > LaunchOptions.
@@ -105,15 +105,28 @@ def change(path, mode):
 
 
 def main():
-    if len(sys.argv) < 3 or sys.argv[1] not in ("set", "unset"):
+    args = sys.argv[1:]
+    unattended = "-NonInteractive" in args
+    if unattended:
+        args.remove("-NonInteractive")
+    if len(args) < 2 or args[0] not in ("set", "unset"):
         sys.exit(__doc__)
-    found = 0
-    for root in sys.argv[2:]:
-        for path in glob.glob(os.path.join(root, "userdata", "*", "config", "localconfig.vdf")):
-            found += 1
-            print(f"{path}: {change(path, sys.argv[1])}")
-    if not found:
+
+    def targets():
+        return sorted(os.path.realpath(path) for root in args[1:] for path in
+                      glob.glob(os.path.join(glob.escape(root), "userdata", "*", "config", "localconfig.vdf")))
+
+    paths = targets()
+    if not paths:
         sys.exit("no localconfig.vdf found: start Steam once and sign in first")
+    if not unattended:
+        print(f"{args[0]} Sea Power's launch option in:", *paths, sep="\n")
+        if input("Proceed? [y/N] ").lower() not in ("y", "yes"):
+            sys.exit("Cancelled. No changes made.")
+        if paths != targets():
+            sys.exit("Steam account files changed. Review and retry.")
+    for path in paths:
+        print(f"{path}: {change(path, args[0])}")
 
 
 if __name__ == "__main__":

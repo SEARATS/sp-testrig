@@ -38,56 +38,56 @@ try {
         }
     }
     Add-VMNetworkAdapterExtendedAcl -VMNetworkAdapter $nic -Action Deny -Direction Outbound -Weight 300 -RemoteIPAddress '203.0.113.2'
-    & $worker @target -Configure
+    & $worker -NonInteractive @target -Configure
     Assert-Policy 4
     $current = '198.51.100.1'
-    & $worker @target
+    & $worker -NonInteractive @target
     Assert-Policy 4
-    & $worker @target -Configure -AllowHostSsh
+    & $worker -NonInteractive @target -Configure -AllowHostSsh
     Assert-Policy 5
 
     # A healthy refresh must perform zero writes. Multiple preferred gateways must also leave ACLs intact.
     & {
         function Add-VMNetworkAdapterExtendedAcl { throw 'Unexpected add.' }
         function Remove-VMNetworkAdapterExtendedAcl { throw 'Unexpected removal.' }
-        & $worker @target -AllowHostSsh
+        & $worker -NonInteractive @target -AllowHostSsh
         function Get-NetIPAddress {
             foreach ($ip in '192.0.2.1','198.51.100.1') { [pscustomobject]@{ AddressState='Preferred'; IPAddress=$ip } }
         }
-        try { & $worker @target -AllowHostSsh; throw 'Accepted an ambiguous gateway.' }
+        try { & $worker -NonInteractive @target -AllowHostSsh; throw 'Accepted an ambiguous gateway.' }
         catch { if ($_ -notmatch 'one preferred Default Switch gateway') { throw } }
     }
 
     $current = '203.0.113.1'
     & {
         function Add-VMNetworkAdapterExtendedAcl { throw 'Simulated interruption after revocation.' }
-        try { & $worker @target -AllowHostSsh; throw 'Expected interruption.' }
+        try { & $worker -NonInteractive @target -AllowHostSsh; throw 'Expected interruption.' }
         catch { if ($_ -notmatch 'Simulated interruption') { throw } }
     }
     if (@(Get-Rules | Where-Object Action -eq Allow).Count) { throw 'Stale exceptions survived revocation.' }
-    & $worker @target -AllowHostSsh
+    & $worker -NonInteractive @target -AllowHostSsh
     Assert-Policy 5
 
     # An administrator's different rule at a reserved weight must survive setup and polling.
     Get-Rules | Where-Object Weight -eq 101 | Remove-VMNetworkAdapterExtendedAcl
     Add-VMNetworkAdapterExtendedAcl -VMNetworkAdapter $nic -Direction Outbound -Weight 101 -Action Deny -RemoteIPAddress '192.0.2.99'
     foreach ($configure in $true,$false) {
-        try { & $worker @target -AllowHostSsh -Configure:$configure; throw 'Overwrote a custom rule.' }
+        try { & $worker -NonInteractive @target -AllowHostSsh -Configure:$configure; throw 'Overwrote a custom rule.' }
         catch { if ($_ -notmatch 'in use by another rule') { throw } }
     }
     if (!(Get-Rules | Where-Object { $_.Weight -eq 101 -and $_.Action -eq 'Deny' })) { throw 'Lost the custom rule.' }
 
     Get-Rules | Remove-VMNetworkAdapterExtendedAcl
-    & $worker @target -AllowHostSsh
+    & $worker -NonInteractive @target -AllowHostSsh
     if (Get-Rules) { throw 'Restored a deliberately cleared policy.' }
-    & $worker @target -Configure
+    & $worker -NonInteractive @target -Configure
     $current = '192.0.2.100'
-    & $worker -VMId $vm.Id -AdapterId ([guid]::NewGuid())
+    & $worker -NonInteractive -VMId $vm.Id -AdapterId ([guid]::NewGuid())
     Disconnect-VMNetworkAdapter -VMNetworkAdapter $nic
-    & $worker @target
+    & $worker -NonInteractive @target
     if (Get-Rules | Where-Object RemoteIPAddress -eq $current) { throw 'Changed rules on an unenrolled adapter or switch.' }
     Connect-VMNetworkAdapter -VMNetworkAdapter $nic -SwitchName 'Default Switch'
-    & $setup -Name $name | Out-Null
+    & $setup -NonInteractive -Name $name | Out-Null
     $taskName = "SeaPowerTestRig-Network-$($vm.Id)"
     $address = Reserve-RigGuestAddress $nic $fixed 20
     if ((Reserve-RigGuestAddress $nic $fixed 20) -ne $address) { throw 'Retry changed the guest address.' }
@@ -101,11 +101,11 @@ try {
             function Start-VM {}
             function Invoke-Command {}
             function Connect-VMNetworkAdapter { throw 'Simulated interruption before reconnecting the adapter.' }
-            try { & $migrate Windows -Name $name -Root $scratch; throw 'Expected interrupted migration.' }
+            try { & $migrate Windows -NonInteractive -Name $name -Root $scratch; throw 'Expected interrupted migration.' }
             catch { if ($_ -notmatch 'Simulated interruption before reconnecting') { throw } }
         }
         # The disposable VM has no boot disk or usable guest credential.
-        & $migrate Windows -Name $name -Root $scratch | Out-Null
+        & $migrate Windows -NonInteractive -Name $name -Root $scratch | Out-Null
         $nic = Get-VMNetworkAdapter -VM $vm
         if ($nic.SwitchName -ne 'SeaPowerTestRig' -or $nic.Name -ne "SeaPowerTestRig $address" -or
             (Get-VM -Id $vm.Id).State -ne 'Off' -or (Test-Path -LiteralPath (Join-Path $build 'network-migration.json'))) {
@@ -117,7 +117,7 @@ try {
         [IO.Directory]::Delete($scratch)
     }
     foreach ($ssh in $true,$false) {
-        & $setup -Name $name -AllowHostSsh:$ssh | Out-Null
+        & $setup -NonInteractive -Name $name -AllowHostSsh:$ssh | Out-Null
         $rules = @(Get-Rules)
         if (@($rules | Where-Object Action -eq 'Deny').Count -ne 14) { throw 'Lost private-network isolation.' }
         if ($rules | Where-Object Weight -in 102,103) { throw 'Left obsolete DHCP exceptions.' }

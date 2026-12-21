@@ -1,14 +1,23 @@
 # Run a command as tester in the installed rig, or open its interactive SSH shell.
+# -NonInteractive requires -Command or -ConnectionInfo. SSH reads only an explicit password pipeline.
 [CmdletBinding(DefaultParameterSetName = 'Shell')]
 param(
     [Parameter(Position=0)][string]$Name = 'RatsLinuxRig',
     [Parameter(Position=1)][string]$Root = (Join-Path $HOME 'RatsLinuxRig'),
     [Parameter(Position=2, ParameterSetName='Shell')][string]$Command,
     [Parameter(Position=3, ParameterSetName='Shell')][securestring[]]$PasswordInput,
-    [Parameter(Mandatory, ParameterSetName='Connection')][switch]$ConnectionInfo
+    [Parameter(ParameterSetName='Connection')][switch]$ConnectionInfo,
+    [switch]$NonInteractive,
+    [guid]$ExpectedVMId
 )
 $ErrorActionPreference = 'Stop'
-$nic = Get-VMNetworkAdapter -VMName $Name
+if (!$ConnectionInfo -and [string]::IsNullOrWhiteSpace($Command) -and ($NonInteractive -or $PasswordInput)) {
+    throw 'Supply -Command or -ConnectionInfo. An interactive SSH shell requires a terminal.'
+}
+if ($ExpectedVMId) {
+    . "$PSScriptRoot\..\..\hyper-v\interaction.ps1"
+    $nic = Get-VMNetworkAdapter -VM (Get-RigTarget $Name $ExpectedVMId)
+} else { $nic = Get-VMNetworkAdapter -VMName $Name }
 if ($nic.SwitchName -eq 'SeaPowerTestRig') {
     if ($nic.Name -notmatch '^SeaPowerTestRig (172\.(?:1[6-9]|2[0-9]|3[01])\.\d{1,3}\.\d{1,3})$') { throw "Missing reserved rig IPv4 address for $Name." }
     $ip = [ipaddress]::Parse($Matches[1]).IPAddressToString
@@ -49,6 +58,8 @@ try {
         if (!$Command) { throw 'PasswordInput requires a guest command.' }
         $OutputEncoding = [Text.UTF8Encoding]::new($false, $true)
         $PasswordInput | ForEach-Object { [Net.NetworkCredential]::new('', $_).Password } | & ssh.exe -T @argsSsh
+    } elseif ($NonInteractive) {
+        & ssh.exe -nT @argsSsh
     } else {
         & ssh.exe @argsSsh
     }

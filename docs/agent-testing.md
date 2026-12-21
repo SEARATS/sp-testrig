@@ -16,17 +16,25 @@ Each mod's repo supplies its build steps, offline checks, and expected log lines
 - **No secrets in the VM**: no tokens, no SSH keys, no personal mail or Steam login you would not want there.
 - **Other authors' mods are untrusted.** Test them only inside the VMs. After collecting results, restore each guest's own clean copy.
 
+## Unattended runs
+
+1. Establish permission for the specific operation. Preview host networking with `-Preview`, either build with `-DryRun`, and a disk operation without `-Yes`. Use `-CheckOnly` for supported prerequisite checks.
+2. Compare the VM name and ID, working disk, parent, credential, switch, power actions, and deletion list with the plan. Check available disk space. Windows can force a stop, remove failed builds by default, and delete older baselines and matching legacy disks on save.
+3. For an authorized change, supply all required inputs and add `-NonInteractive` after the script path. The PowerShell host switch before `-File` is separate. Missing inputs, prompt-only options, failed validation, and changed targets require a fresh review. Never pipe approvals. Interactive users get one confirmation with cancellation as the default.
+4. **Update old callers.** `-Yes` alone now prompts. For a disk change, repeat the reviewed command with `-Yes -NonInteractive` and pin the previewed `-VMId`. Removal requires that ID. The switch alone still previews. Preserve the same options on a retry.
+5. Use non-prompting guest commands. In Windows, include `-NonInteractive` on both the host wrapper and the game command for an authorized start, mission exit without saving, or quit. On Ubuntu, use `guest.ps1 -NonInteractive -Command 'rats-rig status'`. Pass the switch to any nested installer too. A guest command string is your own program. Avoid tools that wait for input or open dialogs.
+
 ## 1. Set up both VMs (once)
 
 Run the host commands from the repository root in Windows PowerShell. Substitute the path to each OS installer for the example ISO path.
 
-Before building either guest, run `.\hyper-v\setup-network.ps1` once in administrator PowerShell. Both guests share the fixed gateway. [Hyper-V network setup](hyper-v-network.md)
+Before building either guest, preview `.\hyper-v\setup-network.ps1 -Preview`, then run `.\hyper-v\setup-network.ps1 -NonInteractive` once in administrator PowerShell. Both guests share the fixed gateway. [Hyper-V network setup](hyper-v-network.md)
 
 | Step | Windows guest | Ubuntu guest |
 |---|---|---|
-| Build on the host | `powershell.exe -ExecutionPolicy Bypass -File .\windows\setup.ps1 -Iso 'C:\ISO\Win11.iso'`. For optional Git, Python, and .NET 8 tools, run `.\windows\install-guest.ps1 -Dev`. [Windows VM guide](windows.md) | Prepare WSL2 as described in the guide, then run `.\linux\hyper-v\build-vm.ps1 -Iso 'C:\ISO\ubuntu-26.04.1-desktop-amd64.iso' -WaitForSteam`. [Ubuntu VM guide](linux-vm.md) |
+| Build on the host | `powershell.exe -ExecutionPolicy Bypass -File .\windows\setup.ps1 -Iso 'C:\ISO\Win11.iso' -NonInteractive`. For optional Git, Python, and .NET 8 tools, run `.\windows\install-guest.ps1 -Dev -NonInteractive`. [Windows VM guide](windows.md) | Prepare WSL2 as described in the guide, then run `.\linux\hyper-v\build-vm.ps1 -Iso 'C:\ISO\ubuntu-26.04.1-desktop-amd64.iso' -WaitForSteam -NonInteractive`. [Ubuntu VM guide](linux-vm.md) |
 | Set up Keel in the guest | After Steam downloads Sea Power and Keel, run `KeelSetup.exe` from Keel's Workshop folder. Enable Keel in the game's Mods menu and restart. | Launch from Steam to let the rig's Proton profile install BepInEx and the Keel starter. Enable Keel in Mods, quit, and relaunch from Steam. Run `rats-rig status` in an Ubuntu terminal to check the installation. |
-| Save a clean copy from the host | Shut down Windows and run `.\windows\clean-copy.ps1 -Save -Yes`. The helper restarts the VM. | Shut down Ubuntu and run `.\linux\hyper-v\clean-copy.ps1 -Save -Yes`. Use `Start-VM RatsLinuxRig` when ready to test. |
+| Save a clean copy from the host | Shut down Windows and run `.\windows\clean-copy.ps1 -Save -VMId <reviewed-ID> -Yes -NonInteractive`. The helper restarts the VM. | Shut down Ubuntu and run `.\linux\hyper-v\clean-copy.ps1 -Save -VMId <reviewed-ID> -Yes -NonInteractive`. Use `Start-VM RatsLinuxRig` when ready to test. |
 
 The tester signs in to Steam personally in each guest, installs Sea Power, and subscribes to Keel. Before saving each baseline, open Keel's report with **Ctrl+Shift+K** and confirm that Keel is running.
 
@@ -93,5 +101,5 @@ For installation status and the last BepInEx error count, run `.\linux\hyper-v\g
 - Before restoring a guest, collect its `BepInEx/Keel-report.txt` (mod states and game build), `Keel-log.txt` (timestamps), and error count from the current `LogOutput.log`. On Ubuntu, `rats-rig status` also reports this count when the log exists.
 - Mark later events such as damage, late contacts, or campaign endings **NOT RUN** in any guest where you did not reach them.
 - A step this file or the plan got wrong is fixed in the same round.
-- With the game closed, put back the mod list, configs, and replaced files. After testing other authors' mods, restore the saved baseline in each guest you used. On the host, run `.\windows\clean-copy.ps1 -Yes` for Windows. Shut down Ubuntu, run `.\linux\hyper-v\clean-copy.ps1 -Restore -Yes`, and start it with `Start-VM RatsLinuxRig` when needed.
+- With the game closed, put back the mod list, configs, and replaced files. After testing other authors' mods, restore the saved baseline in each guest you used. Shut down both guests normally. Preview `-Restore` on the applicable clean-copy script, verify paths and IDs, then repeat with `-VMId <reviewed-ID> -Yes -NonInteractive`. Windows starts automatically. Use `Start-VM RatsLinuxRig` when needed.
 - Report the two guest columns together in the PR or on the feedback board, with the game and mod versions from each guest's Keel report. Crop out other people's names from screenshots. [R.A.T.S. feedback board](https://hub.sewerlabs.dev)

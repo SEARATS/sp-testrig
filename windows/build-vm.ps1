@@ -1,10 +1,12 @@
 # Builds the R.A.T.S. Test Rig VM: a Hyper-V Windows 11 VM for testing Sea Power mods away from your own game.
 #   powershell -ExecutionPolicy Bypass -File windows\build-vm.ps1 -Iso <Windows 11 ISO>
+# Use -ValidateOnly to check inputs. Add -NonInteractive only for an authorized build.
 # Needs Windows Pro/Enterprise/Education with Hyper-V on, and your user in "Hyper-V Administrators" (or an admin window).
 # Makes: <Root>\<Name> (VM + disk), an answer-file DVD, the VM account's password (encrypted for your Windows user only),
 # the network rules. Starts the unattended Windows install and returns; wait-ready.ps1 tells when Windows is up.
+[CmdletBinding()]
 param(
-    [Parameter(Mandatory)][string]$Iso,
+    [string]$Iso,
     [string]$Name = 'RatsTestRig',
     [string]$Root = (Join-Path $HOME 'RatsTestRig'),
     [int]$Cores = 6,
@@ -19,9 +21,15 @@ param(
     # Lets setup.ps1 report invalid build inputs before it starts provisioning.
     [switch]$ValidateOnly,
     # setup.ps1 runs its remaining provisioning inside the same cleanup scope.
-    [scriptblock]$AfterBuild
+    [scriptblock]$AfterBuild,
+    [switch]$NonInteractive,
+    [switch]$PassThru,
+    $ExpectedPlan
 )
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot\..\hyper-v\interaction.ps1"
+if ([string]::IsNullOrWhiteSpace($Iso)) { throw 'Specify the Windows installation -Iso.' }
+if ($PSBoundParameters.ContainsKey('TesterPassword') -and !$TesterPassword.Length) { throw 'The tester password cannot be empty.' }
 function ConvertTo-Bytes([string]$size) {
     if ($size -notmatch '^\s*(\d+)\s*(GB|MB)?\s*$') { throw "size not understood: $size (write it like 12GB)" }
     $n = [long]$Matches[1]
@@ -40,11 +48,15 @@ if (Test-Path -LiteralPath $Root -PathType Leaf) { throw "The VM root must be a 
 if ($Cores -lt 2 -or $memBytes -lt 8GB -or $diskBytes -lt 100GB) {
     throw 'Windows 11 VM + Sea Power game minimum requirements are at least 2 virtual CPUs, 8 GB RAM and a 100 GB disk.'
 }
-$fixedNetwork = $null
-if ($Switch -eq 'SeaPowerTestRig') {
-    . "$PSScriptRoot\..\hyper-v\rig-network.ps1"
-    $fixedNetwork = Get-RigNetwork
-} else { Get-VMSwitch -Name $Switch | Out-Null }
+. "$PSScriptRoot\..\hyper-v\rig-network.ps1"
+function Get-BuildNetwork {
+    if ($Switch -eq 'SeaPowerTestRig') { return Get-RigNetwork }
+    $target = @(Get-VMSwitch -Name ([WildcardPattern]::Escape($Switch)) | Where-Object Name -eq $Switch)
+    if ($target.Count -ne 1) { throw "Expected one virtual switch named $Switch." }
+    [pscustomobject]@{ SwitchId=$target[0].Id }
+}
+$network = Get-BuildNetwork
+$fixedNetwork = if ($Switch -eq 'SeaPowerTestRig') { $network }
 if ([string]::IsNullOrWhiteSpace($Name) -or $Name -match '^[ .]|[ .]$|[\[\]]' -or
     $Name.IndexOfAny([IO.Path]::GetInvalidFileNameChars()) -ge 0) {
     throw 'Use a single Windows directory name without wildcard characters or leading or trailing spaces or dots.'
@@ -56,7 +68,21 @@ $credentialPath = Join-Path $Root "$Name-credential.xml"
 if ((Test-Path -LiteralPath $vmDir) -or (Test-Path -LiteralPath $credentialPath)) {
     throw "Build files already exist at $vmDir or $credentialPath. Choose a new VM name or move the existing files."
 }
-if ($ValidateOnly) { return }
+function Get-BuildScope($Network) {
+    [ordered]@{Name=$Name; Directory=$vmDir; Credential=$credentialPath; Media=Get-RigFileState $Iso; Network=$Network}
+}
+$scope = Get-BuildScope $network
+if ($ValidateOnly) {
+    if ($PassThru) { return $scope }
+    return
+}
+if ($ExpectedPlan) { Assert-RigUnchanged $ExpectedPlan $scope 'The Windows build target' }
+$lan = if ($AllowLan) { 'Allow LAN access without the default restrictions.' } else { 'Restrict LAN access.' }
+$failure = if ($KeepFailedVM) { 'Keep a failed build.' } else { 'On failure, force off and remove the new VM, its directory, and its credential.' }
+$passwordMode = if ($TesterPassword) { 'Use the supplied password.' } else { 'Generate a random password.' }
+Confirm-RigAction "Create and start Windows VM $Name in $vmDir from $Iso. CPUs: $Cores. Memory: $Memory. Disk: $Disk. Switch: $Switch. $lan $passwordMode Save $credentialPath and an answer ISO containing the initial password. $failure" -NonInteractive:$NonInteractive
+Assert-RigUnchanged $scope (Get-BuildScope (Get-BuildNetwork)) 'The Windows build target'
+if ((Get-VM | Where-Object Name -eq $Name) -or (Test-Path -LiteralPath $credentialPath)) { throw 'The VM or credential already exists. Review the destination.' }
 
 # Reserve the directory without -Force so concurrent builds cannot claim the same paths.
 [IO.Directory]::CreateDirectory($Root) | Out-Null
@@ -81,8 +107,8 @@ try {
     if ($pw -match '[\r\n]') { throw 'The tester password cannot contain line breaks.' }
     try { $null = [System.Xml.XmlConvert]::VerifyXmlChars($pw) }
     catch { throw 'The tester password contains characters Windows Setup cannot read from the answer file.' }
+    $credential | Export-Clixml -LiteralPath $credentialPath -NoClobber
     $credentialStarted = $true
-    $credential | Export-Clixml -LiteralPath $credentialPath
 
     $vhd = Join-Path $vmDir "$Name.vhdx"
     $creationStarted = $true
@@ -93,7 +119,7 @@ try {
         $networkSetup = @"
 <RunSynchronousCommand wcm:action="add">
   <Order>2</Order>
-  <Path>powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "&amp; ([string](Get-Volume -FileSystemLabel UNATTEND).DriveLetter + ':\set-guest-network.ps1') '$address' '$($fixedNetwork.Gateway)' '$($fixedNetwork.DnsServers -join ',')'"</Path>
+  <Path>powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "&amp; ([string](Get-Volume -FileSystemLabel UNATTEND).DriveLetter + ':\set-guest-network.ps1') '$address' '$($fixedNetwork.Gateway)' '$($fixedNetwork.DnsServers -join ',')' -NonInteractive"</Path>
 </RunSynchronousCommand>
 "@
     }
@@ -156,7 +182,7 @@ public static class IsoWriter {
     # Basic Session uses the synthetic display. Advertise one resolution to keep it at 1080p.
     Set-VMVideo -VM $createdVm -ResolutionType Single -HorizontalResolution 1920 -VerticalResolution 1080
 
-    if (-not $AllowLan) { & (Join-Path $PSScriptRoot 'network-rules.ps1') -Name $Name | Out-Null }
+    if (-not $AllowLan) { & (Join-Path $PSScriptRoot 'network-rules.ps1') -Name $Name -ExpectedVMId $createdVm.Id -NonInteractive | Out-Null }
 
     Start-VM -Name $Name
     # The Windows DVD waits for "Press any key to boot from CD or DVD": press Enter through Hyper-V for the first seconds
@@ -177,7 +203,7 @@ public static class IsoWriter {
     }
     "VM $Name created and started. Windows installs by itself (15-45 min, restarts on its own)."
     "Next: powershell -ExecutionPolicy Bypass -File windows\wait-ready.ps1 -Minutes 60"
-    if ($AfterBuild) { & $AfterBuild $Name $Root }
+    if ($AfterBuild) { & $AfterBuild $Name $Root $createdVm.Id }
 } catch {
     if ($KeepFailedVM) {
         Write-Warning "Keeping the failed build for inspection. VM: $Name. Build directory: $vmDir." -WarningAction Continue

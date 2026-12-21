@@ -7,7 +7,7 @@ $root = Join-Path $env:TEMP $name
 $dir = Join-Path $root $name
 if (Test-Path -LiteralPath $root) { throw "Test path already in use: $root" }
 $helper = Join-Path $PSScriptRoot '..\windows\clean-copy.ps1'
-$rig = @{Name=$name;Root=$root}
+$rig = @{NonInteractive=$true;Name=$name;Root=$root}
 $null = New-Item -ItemType Directory -Path $dir
 $vm = $null
 try {
@@ -23,7 +23,7 @@ try {
     Copy-Item -LiteralPath $disk -Destination $legacy
     $legacyFixture = Join-Path $root 'legacy-retirement-fixture.vhdx'
     Copy-Item -LiteralPath $legacy -Destination $legacyFixture
-    $argsDisk = @{VM=$vm;Dir=$dir;Credential=$cred;LegacyDisk=$legacy;LatestOnly=$true;Apply=$true}
+    $argsDisk = @{VM=$vm;Dir=$dir;Credential=$cred;LegacyDisk=$legacy;LatestOnly=$true;Apply=$true;NonInteractive=$true}
     & $helper @rig
     if ((Get-RigDrive $vm).Path -ne $disk) { throw 'Preview changed the attachment.' }
     Invoke-RigBaseline @argsDisk -Operation Restore

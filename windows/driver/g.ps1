@@ -12,7 +12,14 @@
 #   g.ps1 key NAME [N]          esc enter tab back space up down left right del home end
 #   g.ps1 type TEXT             SendKeys syntax
 #   g.ps1 cursor                the shape of the mouse cursor now (arrow, size-we, size-ns, ...)
-param([string]$cmd, [string]$a1, [string]$a2, [string]$a3, [string]$a4, [string]$a5, [string]$a6, [string]$a7, [string]$After)
+[CmdletBinding()]
+param([string]$cmd, [string]$a1, [string]$a2, [string]$a3, [string]$a4, [string]$a5, [string]$a6, [string]$a7, [string]$After, [switch]$NonInteractive)
+if ($NonInteractive) { $ConfirmPreference = 'None' }
+if (!$cmd) { throw 'Supply a screenshot, cursor, or input command.' }
+if ($cmd -in 'key','type','move','click','dclick','rclick','drag','wheel','burst' -and !$a1) { throw "Missing input for $cmd." }
+if ($cmd -in 'move','click','dclick','rclick','drag','wheel','burst' -and !$a2) { throw "Missing second argument for $cmd." }
+if ($cmd -in 'drag','wheel','burst' -and !$a3) { throw "Missing third argument for $cmd." }
+if ($cmd -eq 'drag' -and !$a4) { throw 'Supply a drag destination.' }
 
 $Shots = Join-Path $env:TEMP 'sea-power-shots'
 New-Item -ItemType Directory -Force $Shots | Out-Null

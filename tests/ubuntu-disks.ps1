@@ -5,7 +5,7 @@ $root = Join-Path $env:TEMP $name
 $dir = Join-Path $root $name
 if (Test-Path -LiteralPath $root) { throw "Test directory exists: $root" }
 $helper = Join-Path $PSScriptRoot '..\linux\hyper-v\clean-copy.ps1'
-$rig = @{Name=$name;Root=$root}
+$rig = @{NonInteractive=$true;Name=$name;Root=$root}
 $disk = Join-Path $dir 'system.vhdx'
 $null = New-Item -ItemType Directory -Path $dir
 $vm = $null

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs inside the host's WSL tools distro. Only the public SSH key goes on the DVD.
 set -euo pipefail
+[[ ! -t 0 ]] || { echo "Run through build-vm.ps1 with piped credentials" >&2; exit 1; }
 iso=$(wslpath -u "$1")
 out=$(wslpath -u "$2")
 folder=$3
@@ -26,7 +27,8 @@ cp "$here/firstboot.service" "$rig/"
 mkdir -p "$rig/steam-tools"
 cp "$here/steam-zenity.sh" "$rig/steam-tools/zenity"
 cp "$here/user_settings.py" "$rig/"
-ssh-keygen -q -t ed25519 -N '' -C rats-linux-rig -f "$out/tester_key"
+[[ ! -e "$out/tester_key" && ! -e "$out/tester_key.pub" ]] || { echo "SSH key already exists" >&2; exit 1; }
+ssh-keygen -q -t ed25519 -N '' -C rats-linux-rig -f "$out/tester_key" </dev/null
 read -r password
 password=${password%$'\r'}
 hash=$(printf '%s\n' "$password" | openssl passwd -6 -stdin)

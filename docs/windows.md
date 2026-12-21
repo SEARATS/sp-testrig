@@ -18,6 +18,12 @@ Microsoft supports running a Windows 11 guest in a Generation 2 VM with Secure B
 | VM allocation | The builder defaults to 6 vCPUs, 12 GiB of static RAM and a dynamically growing 150 GiB VHDX. Pass `-Memory 16GB` to `windows\setup.ps1` or `windows\build-vm.ps1` to meet Sea Power's published RAM minimum. Use `-Disk 100GB` for a smaller virtual disk. |
 | Installation media | Download an English x64 Windows 11 ISO containing Windows 11 Pro. Choose **Download Windows 11 Disk Image (ISO)** on [Microsoft's download page](https://www.microsoft.com/software-download/windows11). |
 
+## Confirmations and automation
+
+Preview full setup with `windows\setup.ps1 -Iso <path> -DryRun`. The standalone builder accepts `-ValidateOnly`. Neither creates a VM. Review the VM directory, password method, switch, LAN policy, installed software, and failure cleanup. Setup asks once before collecting a requested password and starting provisioning. Declining leaves the build untouched. GPU setup can force a stop and restart. Even `-DriverOnly` restarts the VM.
+
+For authorized automation, add `-NonInteractive` after the script path. Full setup generates a password and skips VMConnect. It rejects `-PromptForPassword`. The standalone builder also accepts a SecureString `-TesterPassword`. Password changes require a SecureString `-NewPassword` or an existing pending change with `-Resume`. Use a secure source in the calling PowerShell session. Never pass plaintext passwords on a command line. Guest command wrappers require `-Command`. VMConnect requires an interactive session.
+
 ## Steps
 
 Run these commands from 64-bit Windows PowerShell 5.1 or higher in the rig folder. Host scripts take `-Name` (default `RatsTestRig`). Scripts that read or write rig files also take `-Root` (default `~\RatsTestRig`).
@@ -44,7 +50,7 @@ Use `windows\setup.ps1 -Iso <path to ISO> -PromptForPassword` to choose and conf
    - run `KeelSetup.exe` from Keel's Workshop folder (Keel's [install steps](https://github.com/SEARATS/sp-rats-keel/blob/main/docs/install.md)).
    - In the game, set the resolution to 1920 × 1080 in Options. In Mod Manager, enable Keel and the mods you want to test, then choose Accept > Restart.
    - new subscriptions must be ticked in the Mod Manager: a line written into `usersettings.ini` by hand is not enough.
-7. **Clean copy**: shut the VM down and run `windows\clean-copy.ps1 -Save -Yes`.
+7. **Clean copy**: shut the VM down, preview `windows\clean-copy.ps1 -Save`, and review the paths before adding `-Yes`.
 
 ## Day to day
 
@@ -65,13 +71,15 @@ If a password change leaves an encrypted `.pending` file, run `windows\change-gu
 | Change the guest test user password | With the VM running, run `windows\change-guest-password.ps1` on the host to update the password and saved credential XML. |
 | Run a command in it from your PC | `windows\vm-run.ps1 -Command "..."` |
 | The same on its desktop (Steam, the game) | `windows\vm-desktop.ps1 -Command "..."` |
-| Back to the clean state | `windows\clean-copy.ps1 -Yes` (after other authors' mods, or when something looks wrong) |
-| A new clean state (game update) | update in the VM, shut down, `windows\clean-copy.ps1 -Save -Yes` |
+| Back to the clean state | Preview `windows\clean-copy.ps1 -Restore`, check the parent and working paths, then add `-Yes`. |
+| A new clean state (game update) | Update the VM, shut down, and preview `windows\clean-copy.ps1 -Save` before adding `-Yes`. |
 | Let it reach your home network | Build with `-AllowLan`. For an existing rig, run `.\windows\network-rules.ps1 -Name RatsTestRig -DisableAutoRefresh`, then remove the adapter ACLs with `Get-VMNetworkAdapterExtendedAcl -VMName RatsTestRig \| Remove-VMNetworkAdapterExtendedAcl`. |
 | Rules back | `windows\network-rules.ps1` |
 | Remove the entire rig | Shut down Windows. Preview with `windows\clean-copy.ps1 -Remove`, then repeat with `-VMId <GUID from preview> -Yes`. This unregisters the VM and deletes its working disk, saved baselines, generated answer ISO, and host credentials. |
 
 ### Disk space and recovery
+
+**Change for scripts.** `-Yes` now asks for confirmation. For unattended execution, use `-Yes -NonInteractive` after checking the preview. Pin `-VMId` to the reviewed VM. Removal requires it. Save and retirement can delete a matching legacy disk. Review every listed path. A restore discards working changes. Close applications and shut down first because the helper can force a running VM to stop.
 
 Run the helper as the Windows user who built the rig. Omit `-Yes` to preview the operation. New builds start on a standalone VHDX. The first save makes a read-only parent under `<Root>\clean\<VM ID>` and attaches a writable differencing disk. A reset verifies the baseline checksums and starts Windows on a fresh child. The child grows with guest writes. Keep its parent at the saved path.
 

@@ -2,7 +2,9 @@
 #   powershell -ExecutionPolicy Bypass -File windows\gpu-setup.ps1              first time (the VM is shut down and started)
 #   powershell -ExecutionPolicy Bypass -File windows\gpu-setup.ps1 -DriverOnly  after every graphics driver update on this PC
 #   powershell -ExecutionPolicy Bypass -File windows\gpu-setup.ps1 -CheckOnly   check the host GPU before building a VM
+# -NonInteractive skips confirmation. Both install modes force a restart. -CheckOnly never changes the VM.
 # The VM must carry the SAME driver version as the host, so run -DriverOnly after each host driver update.
+[CmdletBinding()]
 param(
     [string]$Name = 'RatsTestRig',
     [string]$Root = (Join-Path $HOME 'RatsTestRig'),
@@ -11,10 +13,16 @@ param(
     # part of the card's name when the PC has more than one (e.g. 'NVIDIA', 'Radeon')
     [string]$Gpu = '',
     [switch]$DriverOnly,
-    [switch]$CheckOnly
+    [switch]$CheckOnly,
+    [switch]$NonInteractive,
+    [guid]$ExpectedVMId,
+    [string]$ExpectedGpu,
+    [switch]$SelectOnly
 )
 $ErrorActionPreference = 'Stop'
 
+. "$PSScriptRoot\..\hyper-v\interaction.ps1"
+if (!$CheckOnly -and !$SelectOnly) { $vm = Get-RigTarget $Name $ExpectedVMId }
 $query = Get-Command Get-VMHostPartitionableGpu, Get-VMPartitionableGpu -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $query) { throw 'This Hyper-V PowerShell module does not provide a GPU partition discovery command.' }
 $hostGpus = @(& $query)
@@ -24,7 +32,7 @@ if (-not $canSelectGpu -and $hostGpus.Count -gt 1) {
     throw 'This Hyper-V module cannot select a specific GPU with -InstancePath. The rig requires a single partitionable GPU on this host.'
 }
 
-$adapter = if (-not $CheckOnly) { Get-VMGpuPartitionAdapter -VMName $Name }
+$adapter = if (!$CheckOnly -and (!$SelectOnly -or $ExpectedVMId)) { Get-VMGpuPartitionAdapter -VMName $Name }
 if ($adapter -and $adapter.InstancePath) {
     $hostGpus = @($hostGpus | Where-Object Name -eq $adapter.InstancePath)
     if (-not $hostGpus.Count) { throw "The GPU already assigned to $Name is no longer listed by Hyper-V." }
@@ -41,6 +49,14 @@ foreach ($candidate in $hostGpus) {
     if ($gpuDrv) { break }
 }
 if (-not $gpuDrv) { throw 'No signed display driver matches the Hyper-V GPU and the optional -Gpu filter.' }
+$selection = "$($candidate.Name)|$($gpuDrv.DriverVersion)"
+if ($ExpectedGpu -and $selection -ne $ExpectedGpu) { throw 'The selected GPU or driver changed. Review GPU setup.' }
+if ($SelectOnly) { return [pscustomobject]@{Name=$gpuDrv.DeviceName; Version=$gpuDrv.DriverVersion; Selection=$selection} }
+if (!$CheckOnly) {
+    $action = if ($DriverOnly) { 'Keep the current partition.' } else { "Force a stop if needed, set the GPU share to $Share, and start the VM." }
+    $adapterId = [string]$adapter.Id
+    Confirm-RigAction "Configure $Name ($($vm.Id)) with $($gpuDrv.DeviceName) $($gpuDrv.DriverVersion). $action Copy host driver files and force a restart. Unsaved work may be lost." -NonInteractive:$NonInteractive
+}
 "Host driver: $($gpuDrv.DeviceName) $($gpuDrv.DriverVersion) ($($query.Name))"
 
 # DriverStore packages are copied as a unit. The guest manages its own published INF and WSL driver files.
@@ -54,10 +70,13 @@ if ($CheckOnly) { return }
 $loose = @($files | Where-Object {
     $_ -like "$env:windir\System32\*" -or $_ -like "$env:windir\SysWOW64\*"
 } | Where-Object { $_ -notlike "$repo*" -and $_ -notlike "$env:windir\System32\lxss\*" })
-$cred = Import-Clixml (Join-Path $Root "$Name-credential.xml")
+$cred = Import-Clixml -LiteralPath (Join-Path $Root "$Name-credential.xml")
+$vm = Get-RigTarget $Name $vm.Id
+Assert-RigUnchanged $adapterId ([string](Get-VMGpuPartitionAdapter -VMName $Name).Id) 'The GPU adapter'
+$null = & $PSCommandPath -SelectOnly -Gpu $Gpu -Name $Name -ExpectedGpu $selection -NonInteractive -ExpectedVMId $vm.Id
 
 if (-not $DriverOnly) {
-    if ((Get-VM -Name $Name).State -ne 'Off') { Stop-VM -Name $Name -Force }
+    if ($vm.State -ne 'Off') { Stop-VM -VM $vm -Force }
     if (-not $adapter) {
         $adapterParams = @{ VMName = $Name }
         if ($canSelectGpu) { $adapterParams.InstancePath = $candidate.Name }
@@ -74,13 +93,13 @@ if (-not $DriverOnly) {
     }
     Set-VMGpuPartitionAdapter -VMName $Name @p
     Set-VM -Name $Name -GuestControlledCacheTypes $true -LowMemoryMappedIoSpace 1GB -HighMemoryMappedIoSpace 32GB
-    Start-VM -Name $Name
+    Start-VM -VM (Get-RigTarget $Name $vm.Id)
 }
 
 $s = $null
 foreach ($i in 1..40) {
     try {
-        $s = New-PSSession -VMName $Name -Credential $cred
+        $s = New-PSSession -VMId $vm.Id -Credential $cred
         break
     } catch {
         $lastError = $_.Exception.Message
@@ -106,5 +125,5 @@ try {
 } finally {
     Remove-PSSession $s
 }
-Restart-VM -Name $Name -Force
+Restart-VM -VM (Get-RigTarget $Name $vm.Id) -Force
 "VM restarted. Check: powershell -File windows\vm-run.ps1 -Command 'Get-CimInstance Win32_VideoController | Select Name, Status'"
