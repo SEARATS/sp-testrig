@@ -1,6 +1,14 @@
 # Runs INSIDE the Test Rig VM (install-guest.ps1 sends it): Steam and the Visual C++ runtime from their official hosts,
 # plus Python, Git and the .NET 8 SDK with -Dev. These installers do not require winget.
-param([switch]$Dev)
+[CmdletBinding()]
+param([switch]$Dev, [switch]$NonInteractive)
+$ConfirmPreference = 'None'
+# This file is copied into the guest without the host helper library.
+if (!$NonInteractive) {
+    $software = if ($Dev) { 'Steam, Visual C++, Git, Python, and .NET 8' } else { 'Steam and Visual C++' }
+    Write-Host "Install $software on $env:COMPUTERNAME, create a public shortcut, set RemoteSigned machine policy, and remove C:\rig-run\dl."
+    if ((Read-Host 'Proceed? [y/N]') -notin 'y','yes') { throw 'Cancelled. No changes made.' }
+}
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12

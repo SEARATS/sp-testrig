@@ -1,11 +1,26 @@
 # Apply the selected rig's network policy during provisioning or an explicit migration.
+[CmdletBinding()]
 param(
-    [Parameter(Mandatory)][guid]$VMId,
-    [Parameter(Mandatory)][guid]$AdapterId,
+    [guid]$VMId,
+    [guid]$AdapterId,
     [switch]$AllowHostSsh,
-    [switch]$Configure
+    [switch]$Configure, [switch]$NonInteractive
 )
 $ErrorActionPreference = 'Stop'
+
+. "$PSScriptRoot\interaction.ps1"
+. "$PSScriptRoot\rig-network.ps1"
+if (!$VMId -or !$AdapterId) { throw 'Supply both -VMId and -AdapterId.' }
+$vm = Get-VM -Id $VMId
+$nic = Get-VMNetworkAdapter -VM $vm | Where-Object Id -eq "Microsoft:$VMId\$AdapterId"
+if (!$nic) {
+    if ($Configure) { throw "The selected adapter no longer exists on $($vm.Name)." }
+    return
+}
+$scope = Get-RigAdapterScope $nic
+$mode = if ($Configure) { 'Configure private-network isolation and replace stale exceptions' } else { 'Refresh existing isolation exceptions' }
+$ssh = if ($AllowHostSsh) { 'Allow SSH from the host gateway.' } elseif ($Configure) { 'Remove any rig SSH exception.' } else { 'Leave SSH unchanged.' }
+Confirm-RigAction "$mode for $($vm.Name) ($VMId), adapter $AdapterId on $($nic.SwitchName). $ssh" -NonInteractive:$NonInteractive
 
 # Serialize configuration, including with an in-flight legacy v1.0.1 task.
 $lock = [Threading.Mutex]::new($false, "Global\SeaPowerTestRig-Network-$VMId")
@@ -17,14 +32,11 @@ try {
 
     $vm = Get-VM -Id $VMId
     $nic = Get-VMNetworkAdapter -VM $vm | Where-Object Id -eq "Microsoft:$VMId\$AdapterId"
-    if (!$nic) {
-        if ($Configure) { throw "The selected adapter no longer exists on $($vm.Name)." }
-        return
-    }
+    if (!$nic) { throw 'The reviewed adapter disappeared. Review the VM.' }
+    Assert-RigUnchanged $scope (Get-RigAdapterScope $nic) 'The adapter or rules'
     $gateway = '172.16.0.0/12' # Original DNS and DHCP exception for custom switches.
     $fixed = $null
     if ($nic.SwitchName -eq 'SeaPowerTestRig') {
-        . "$PSScriptRoot\rig-network.ps1"
         $fixed = Get-RigNetwork
         $gateway = $fixed.Gateway
     } elseif ($nic.SwitchName -eq 'Default Switch') {

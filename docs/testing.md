@@ -4,11 +4,25 @@ The same checks on every PC, written down the same way, so results from differen
 
 For the configurations tested and the outcomes of those runs, see the [test results for your rig version](../tests/results/).
 
+## Offline interaction tests
+
+From the repository root, run these in Windows PowerShell 5.1 and PowerShell 7. They use synthetic VM records, temporary files, and isolated child processes with an open input pipe. No administrator privileges or live rigs are required.
+
+```powershell
+.\tests\interaction.ps1
+.\tests\unattended.ps1
+.\tests\ubuntu-ssh.ps1
+```
+
+Run `bash tests/linux-interaction.sh` as a regular user with Bash, Python 3, and GNU coreutils. It uses a temporary Steam library. The Windows and Ubuntu disk suites and the network rules suite create real Hyper-V resources. Schedule those separately on an authorized test host.
+
 ## Before a test
 
+Preview the relevant disk operation, verify the VM ID, parent, working disk, and deletion list, then add `-Yes` and confirm. Authorized automation must use `-Yes -NonInteractive` with the reviewed ID. Without `-Yes`, both commands below only preview.
+
 - Game on the current main version (Steam, public branch); the version is in the main menu's bottom corner.
-- For the Windows rig, run `.\windows\clean-copy.ps1 -Yes` on the host if the last test used other authors' mods. The VM restarts on a fresh differencing disk backed by the saved baseline.
-- For an Ubuntu Hyper-V rig, shut down Ubuntu and restore your saved baseline with `.\linux\hyper-v\clean-copy.ps1 -Restore -Yes`, then start the VM. This discards the previous working disk and restores the matching tester password.
+- For the Windows rig, shut down normally and preview `.\windows\clean-copy.ps1 -Restore` on the host if the last test used other authors' mods. The VM restarts on a fresh differencing disk backed by the saved baseline.
+- For an Ubuntu Hyper-V rig, shut down Ubuntu and preview `.\linux\hyper-v\clean-copy.ps1 -Restore`. Start the VM after applying the restore. This discards the previous working disk and restores the matching tester password.
 - Only the mods the test is about switched on in Mods, plus Keel (and R.A.T.S. Rigging for R.A.T.S. code mods).
 
 ## The checks

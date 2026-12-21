@@ -3,11 +3,12 @@
 param(
     [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$')][string]$Name = 'RatsLinuxRig',
     [string]$Root = (Join-Path $env:USERPROFILE 'RatsLinuxRig'),
-    [ValidateRange(1,1440)][int]$TimeoutMinutes = 120
+    [ValidateRange(1,1440)][int]$TimeoutMinutes = 120,
+    [switch]$NonInteractive, [guid]$ExpectedVMId
 )
 $ErrorActionPreference = 'Stop'
-$vm = Get-VM -Name $Name
-if (@($vm).Count -ne 1) { throw "Expected one registered VM named $Name." }
+. "$PSScriptRoot\..\..\hyper-v\interaction.ps1"
+$vm = Get-RigTarget $Name $ExpectedVMId
 $dir = Join-Path $Root $Name
 if (!(Test-Path -LiteralPath (Join-Path $dir 'tester_key') -PathType Leaf)) { throw "Missing SSH key in $dir." }
 $null = Get-Command ssh.exe -CommandType Application
@@ -30,7 +31,7 @@ while ($timer.Elapsed.TotalMinutes -lt $TimeoutMinutes) {
     if ($registered.Name -ne $Name) { throw "VM $($vm.Id) was renamed during the wait." }
     if ($registered.State -eq 'Running') {
         try {
-            $connection = & "$PSScriptRoot\guest.ps1" -Name $Name -Root $Root -ConnectionInfo
+            $connection = & "$PSScriptRoot\guest.ps1" -Name $Name -Root $Root -ConnectionInfo -NonInteractive -ExpectedVMId $vm.Id
             Push-Location -LiteralPath $connection.Directory
             try {
                 $sshArgs = $connection.SshArguments
@@ -38,7 +39,7 @@ while ($timer.Elapsed.TotalMinutes -lt $TimeoutMinutes) {
                 # In Windows PowerShell, native stderr becomes an ErrorRecord.
                 # Read it as a diagnostic without treating an SSH warning as a failed probe.
                 $ErrorActionPreference = 'Continue'
-                $reply = @(& ssh.exe -T -o LogLevel=ERROR -o ServerAliveInterval=4 -o ServerAliveCountMax=2 @sshArgs $command 2>&1)
+                $reply = @(& ssh.exe -nT -o LogLevel=ERROR -o ServerAliveInterval=4 -o ServerAliveCountMax=2 @sshArgs $command 2>&1)
                 $code = $LASTEXITCODE
             } finally { $ErrorActionPreference = 'Stop'; Pop-Location }
             $result = $reply | Where-Object { $_ -is [string] } | Select-Object -Last 1

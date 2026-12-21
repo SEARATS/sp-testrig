@@ -17,8 +17,11 @@ die()  { echo "rig: $*" >&2; exit 1; }
 usage() {
     cat <<EOF
 Usage
-  ./linux/rig.sh <command>    From the repository root
-  rats-rig <command>          In the Ubuntu test VM
+  ./linux/rig.sh <command> [-NonInteractive]    From the repository root
+  rats-rig <command> [-NonInteractive]          In the Ubuntu test VM
+
+Changes require one confirmation (default No). For authorized automation,
+use -NonInteractive or --non-interactive. Status and help never ask.
 
 Commands
   status         Find Sea Power and the Keel Workshop item across Steam libraries.
@@ -68,10 +71,10 @@ steam_roots() {
 # every library folder Steam knows, from libraryfolders.vdf ("path" lines)
 libraries() {
     local root
-    for root in $(steam_roots); do
+    while IFS= read -r root; do
         echo "$root"
         sed -n 's/^[[:space:]]*"path"[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p' "$root/steamapps/libraryfolders.vdf"
-    done | sort -u
+    done < <(steam_roots) | sort -u
 }
 
 find_game() {
@@ -97,9 +100,9 @@ find_keel() {
 # the launch option sits in localconfig.vdf of each Steam user; a line with the override is a good sign
 launch_option_set() {
     local root
-    for root in $(steam_roots); do
+    while IFS= read -r root; do
         grep -qs 'winhttp=n,b' "$root"/userdata/*/config/localconfig.vdf && return 0
-    done
+    done < <(steam_roots)
     return 1
 }
 
@@ -123,8 +126,6 @@ cmd_status() {
 }
 
 cmd_install() {
-    find_game || die "Sea Power not found in any Steam library"
-    find_keel || die "Keel not found: subscribe on the Workshop, start the game once, then run this again"
     if [ -d "$GAME/BepInEx/core" ] && [ -f "$GAME/winhttp.dll" ]; then
         say "BepInEx" "already there, kept"
     else
@@ -152,7 +153,6 @@ cmd_install() {
 }
 
 cmd_restore() {
-    find_game || die "Sea Power not found in any Steam library"
     rm -f "$GAME/BepInEx/plugins/SeaPowerKeel.Stub.dll" "$GAME/BepInEx/patchers/SeaPowerKeel.Patcher.dll"
     say "Keel" "starter and takeover removed"
     if [ -d "$GAME/BepInEx" ]; then
@@ -186,22 +186,98 @@ set_launch_option() {
         return 1
     fi
     command -v python3 >/dev/null || die "python3 is needed to write Steam's settings"
-    # shellcheck disable=SC2046
-    python3 -I "$(dirname "$(readlink -f "$0")")/launch_option.py" "$mode" $(steam_roots)
+    check_configs
+    python3 -I "$(dirname "$(readlink -f "$0")")/launch_option.py" "$mode" -NonInteractive "${roots[@]}"
 }
 
-if (( $# > 1 )); then
-    printf 'rig: expected one command, got %d arguments\n\n' "$#" >&2
-    usage >&2
-    exit 2
+list_configs() {
+    local root file
+    for root in "${roots[@]}"; do
+        for file in "$root"/userdata/*/config/localconfig.vdf; do
+            if [[ -f "$file" ]]; then readlink -f "$file"; fi
+        done
+    done
+}
+
+check_configs() {
+    [[ "$(list_configs)" == "$configs" ]] || die "Steam account files changed. Review the targets and retry."
+}
+
+plan_change() {
+    local action=$1 answer before_game before_keel
+    if [[ $action != launch-option ]]; then
+        find_game || die "Sea Power not found in any Steam library"
+        before_game=$(readlink -f "$GAME")
+        if [[ $action == restore ]]; then
+            echo "Remove Keel and loader files and move BepInEx aside in $before_game."
+        else
+            find_keel || die "Keel not found: subscribe on the Workshop and start the game once"
+            before_keel=$(readlink -f "$KEEL")
+            echo "Install missing BepInEx files and copy the Keel starter from $before_keel into $before_game."
+        fi
+    fi
+    if [[ $action != install-files ]]; then
+        mapfile -t roots < <(steam_roots)
+        configs=$(list_configs)
+        if steam_running; then
+            skip_settings=1
+            echo "Steam is running. Leave launch options unchanged."
+        else
+            [[ -n $configs ]] || die "No Steam configs found. Sign in first."
+            if [[ $action == restore ]]; then echo "Clear Sea Power's launch option in:"
+            else echo "Replace Sea Power's launch option with $LAUNCH_OPTION in:"; fi
+            printf '%s\n' "$configs"
+        fi
+    fi
+    if (( ! unattended )); then
+        printf 'Proceed? [y/N] ' >&2
+        IFS= read -r answer && [[ ${answer,,} == y || ${answer,,} == yes ]] || die "Cancelled. No changes made."
+    fi
+    if [[ $action != launch-option ]]; then
+        find_game && [[ $(readlink -f "$GAME") == "$before_game" ]] || die "Game path changed. Review and retry."
+        if [[ $action != restore ]]; then
+            find_keel && [[ $(readlink -f "$KEEL") == "$before_keel" ]] || die "Keel path changed. Review and retry."
+        fi
+    fi
+    if [[ $action != install-files ]] && (( ! skip_settings )); then
+        check_configs
+        if steam_running; then die "Steam started. Close it and retry."; fi
+    fi
+}
+
+unattended=0
+skip_settings=0
+action=
+for arg in "$@"; do
+    case "$arg" in
+        -NonInteractive|--non-interactive)
+            (( ! unattended )) || die "Duplicate -NonInteractive"
+            unattended=1 ;;
+        *) [[ -z $action ]] || die "Expected one command"; action=$arg ;;
+    esac
+done
+if (( unattended )); then
+    [[ -n $action ]] || die "Supply a command"
+    exec </dev/null
 fi
 
-case "${1-help}" in
+case "${action:-help}" in
     help|-h|--help) usage ;;
-    status)  run_as_steam_user cmd_status ;;
-    install) run_as_steam_user cmd_install; echo; set_launch_option set || true ;;
-    install-files) run_as_steam_user cmd_install ;;
-    restore) run_as_steam_user cmd_restore; set_launch_option unset || true ;;
-    launch-option) run_as_steam_user set_launch_option set ;;
-    *) printf 'rig: unknown command "%s"\n\n' "$1" >&2; usage >&2; exit 2 ;;
+    status) run_as_steam_user cmd_status ;;
+    install|install-files|restore|launch-option)
+        run_as_steam_user plan_change "$action"
+        mode=set
+        case "$action" in
+            install|install-files) cmd_install ;;
+            restore) cmd_restore; mode=unset ;;
+        esac
+        if [[ $action != install-files ]]; then
+            if (( skip_settings )); then
+                echo "Close Steam and rerun to update the launch option." >&2
+                [[ $action != launch-option ]]
+            else
+                set_launch_option "$mode"
+            fi
+        fi ;;
+    *) printf 'rig: unknown command "%s"\n\n' "$action" >&2; usage >&2; exit 2 ;;
 esac

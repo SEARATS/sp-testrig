@@ -10,7 +10,10 @@
 #   game.ps1 quit             closes the game window (as Alt+F4, no menu clicks), waits until the process is gone
 #
 # Click positions are shot pixels of the 0.9.x menus on a 16:9 main monitor (see g.ps1); check them on a shot after a game update.
-param([string]$cmd)
+[CmdletBinding()]
+param([string]$cmd, [switch]$NonInteractive)
+if (!$cmd) { throw 'Supply a game command.' }
+if ($NonInteractive) { $ConfirmPreference = 'None' }
 $g = Join-Path $PSScriptRoot 'g.ps1'
 # Menu steps need the running game; 'start' is the only command that works without it.
 if ($cmd -ne 'start' -and -not (Get-Process 'Sea Power' -EA SilentlyContinue)) { 'NO INPUT SENT: Sea Power is not running'; exit 2 }
@@ -26,6 +29,19 @@ function Find-SeaPower {
     throw 'Sea Power not found: set SEAPOWER_DIR to the game folder'
 }
 $Game = Find-SeaPower
+# This folder is copied into the guest on its own.
+if (!$NonInteractive -and $cmd -in 'start','quit','leave-mission') {
+    $effect = switch ($cmd) {
+        start { 'Start Sea Power with the enabled mods and dismiss the version question.' }
+        quit { 'Close Sea Power. Unsaved work may be lost.' }
+        'leave-mission' { 'Leave the mission without saving.' }
+    }
+    $target = @(Get-Process 'Sea Power' -ErrorAction SilentlyContinue | ForEach-Object Id)
+    Write-Host "$env:COMPUTERNAME, $Game. $effect"
+    if ((Read-Host 'Proceed? [y/N]') -notin 'y','yes') { throw 'Cancelled. No changes made.' }
+    $current = @(Get-Process 'Sea Power' -ErrorAction SilentlyContinue | ForEach-Object Id)
+    if ((Find-SeaPower) -ne $Game -or ($target -join ',') -ne ($current -join ',')) { throw 'Game target changed. Review and retry.' }
+}
 $Log = Join-Path $Game 'BepInEx\LogOutput.log'
 $Logs = Join-Path $Game 'Sea Power_Data\Logs'
 
@@ -100,12 +116,12 @@ function Click-VersionQuestion([datetime]$since, [int]$max) {
     # The game may not be in front (someone was in another window when it opened): bring it forward first, else g.ps1 sends nothing
     # and the start waits forever behind the dialog.
     Bring-Front | Out-Null
-    $shot = & $g shot versionq 600 380 720 320
+    $shot = & $g -NonInteractive shot versionq 600 380 720 320
     if ("$shot" -match 'NO SHOT') { "version question: no picture ($shot)" } else { "version question: picture $env:TEMP\sea-power-shots\s_versionq.png" }
     $y = Find-DialogButton 1066 560 720
     if (-not $y) { $y = 627 }
     for ($try = 1; $try -le 3; $try++) {
-        $out = & $g click 1066 $y
+        $out = & $g -NonInteractive click 1066 $y
         if ("$out" -notmatch 'NO INPUT SENT') { "version question: Ignore clicked (y $y)"; return }
         "version question: $out - bringing the game forward (try $try)"
         Bring-Front | Out-Null
@@ -145,7 +161,7 @@ switch ($cmd) {
                  ((Get-ChildItem $Logs -Filter '*session*.html' | Sort LastWriteTime | Select -Last 1 | ForEach-Object {
                      $_.LastWriteTime -gt $t0 -and (Select-String -Path $_.FullName -SimpleMatch 'ExecuteLoadScreen completed' -Quiet) })) } 240
     Start-Sleep 2
-    & $g click 1249 349          # News window: close
+    & $g -NonInteractive click 1249 349          # News window: close
     Start-Sleep 1
     "main menu after $([int]((Get-Date) - $t0).TotalSeconds) s"
   }
@@ -161,7 +177,7 @@ switch ($cmd) {
     Click-VersionQuestion (Get-Process 'Sea Power').StartTime 240
   }
   'encyclopedia' {
-    & $g click 118 272
+    & $g -NonInteractive click 118 272
     Wait-Until { LogHas 'missions/demo/encyclopediamission.ini' } 120
     Start-Sleep 6
     'Encyclopedia open'
@@ -170,35 +186,35 @@ switch ($cmd) {
     # The session log has one 'ExecuteLoadScreen completed' for the start-up and one more per mission load.
     $f = Get-ChildItem $Logs -Filter '*session*.html' | Sort LastWriteTime | Select -Last 1
     $before = @(Select-String -Path $f.FullName -SimpleMatch 'ExecuteLoadScreen completed').Count
-    & $g click 96 134;  Start-Sleep 2       # SCENARIOS
-    & $g click 150 242; Start-Sleep -Milliseconds 1500     # Intro Scenarios
-    & $g click 394 270; Start-Sleep 1       # 01 Red Sea Breakout
-    & $g click 555 999                      # Play
+    & $g -NonInteractive click 96 134;  Start-Sleep 2       # SCENARIOS
+    & $g -NonInteractive click 150 242; Start-Sleep -Milliseconds 1500     # Intro Scenarios
+    & $g -NonInteractive click 394 270; Start-Sleep 1       # 01 Red Sea Breakout
+    & $g -NonInteractive click 555 999                      # Play
     Wait-Until { LogHas "Roster for mission 'missions/intro" } 150
     # The briefing only shows once the load screen is done (up to about 3 minutes); a click before that is lost.
     Wait-Until { @(Select-String -Path $f.FullName -SimpleMatch 'ExecuteLoadScreen completed').Count -gt $before } 300
     Start-Sleep 4
-    & $g click 1569 1034; Start-Sleep 8     # briefing: Play
-    & $g key space                          # pause
+    & $g -NonInteractive click 1569 1034; Start-Sleep 8     # briefing: Play
+    & $g -NonInteractive key space                          # pause
     'mission running (paused)'
   }
   'leave-mission' {
-    & $g click 40 10; Start-Sleep -Milliseconds 400      # the map's title bar: takes keyboard focus back from a mod window, clicks nothing
-    & $g key esc; Start-Sleep -Milliseconds 1200
+    & $g -NonInteractive click 40 10; Start-Sleep -Milliseconds 400      # the map's title bar: takes keyboard focus back from a mod window, clicks nothing
+    & $g -NonInteractive key esc; Start-Sleep -Milliseconds 1200
     # Pause menu: Exit is the LAST button, and mods add entries above it,
     # so find the lowest button in the column instead of clicking a fixed spot (622 is now Send Debug Report).
     $exitY = Find-LastButton 300 560 900     # x=300: left of the button text
     if (-not $exitY) { 'pause menu Exit not found - stopped (check with a shot)'; break }
-    & $g click 380 $exitY; Start-Sleep 2    # pause menu: Exit
-    & $g click 555 999; Start-Sleep 2       # after-action report: Exit
-    & $g click 1135 677                     # Confirm Exit: Accept (no save)
+    & $g -NonInteractive click 380 $exitY; Start-Sleep 2    # pause menu: Exit
+    & $g -NonInteractive click 555 999; Start-Sleep 2       # after-action report: Exit
+    & $g -NonInteractive click 1135 677                     # Confirm Exit: Accept (no save)
     Start-Sleep 14
     'back at the main menu (check with a shot)'
   }
   'leave-encyclopedia' {
-    & $g key esc; Start-Sleep -Milliseconds 1200
-    & $g click 380 402; Start-Sleep -Milliseconds 1500     # pause menu: Exit
-    & $g click 1130 589                     # Confirm: Accept
+    & $g -NonInteractive key esc; Start-Sleep -Milliseconds 1200
+    & $g -NonInteractive click 380 402; Start-Sleep -Milliseconds 1500     # pause menu: Exit
+    & $g -NonInteractive click 1130 589                     # Confirm: Accept
     Start-Sleep 14
     'back at the main menu (check with a shot)'
   }

@@ -1,11 +1,14 @@
 # Runs a command on the Test Rig VM's signed-in desktop (a scheduled task in the interactive session), waits and prints
 # what it wrote. For things that need the desktop: Steam, the game.
 #   powershell -ExecutionPolicy Bypass -File windows\vm-desktop.ps1 -Command "whoami" [-TimeoutMin 20]
-param([Parameter(Mandatory)][string]$Command, [string]$Name = 'RatsTestRig', [string]$Root = (Join-Path $HOME 'RatsTestRig'), [int]$TimeoutMin = 20)
+[CmdletBinding()]
+param([string]$Command, [string]$Name = 'RatsTestRig', [string]$Root = (Join-Path $HOME 'RatsTestRig'), [int]$TimeoutMin = 20, [switch]$NonInteractive)
 $ErrorActionPreference = 'Stop'
-$cred = Import-Clixml (Join-Path $Root "$Name-credential.xml")
-Invoke-Command -VMName $Name -Credential $cred -ArgumentList $Command, $TimeoutMin -ScriptBlock {
-    param($Command, $TimeoutMin)
+if ([string]::IsNullOrWhiteSpace($Command)) { throw 'Supply a guest -Command.' }
+if ($NonInteractive) { $ConfirmPreference = 'None' }
+$cred = Import-Clixml -LiteralPath (Join-Path $Root "$Name-credential.xml")
+Invoke-Command -VMName $Name -Credential $cred -ArgumentList $Command, $TimeoutMin, $NonInteractive.IsPresent -ScriptBlock {
+    param($Command, $TimeoutMin, $unattended)
     $null = [scriptblock]::Create($Command)
     $dir = 'C:\rig-run'; New-Item -ItemType Directory -Force $dir | Out-Null
     $id = [guid]::NewGuid().ToString('N')
@@ -22,7 +25,8 @@ Invoke-Command -VMName $Name -Credential $cred -ArgumentList $Command, $TimeoutM
 `$code = if (`$LASTEXITCODE) { `$LASTEXITCODE } elseif (`$succeeded) { 0 } else { 1 }
 "exit `$code" | Set-Content '$done'
 "@
-        $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$script`""
+        $mode = if ($unattended) { '-NonInteractive' }
+        $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile $mode -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$script`""
         $principal = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\tester" -LogonType Interactive -RunLevel Highest
         Register-ScheduledTask -TaskName $task -Action $action -Principal $principal | Out-Null
         $registered = $true

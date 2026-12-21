@@ -3,6 +3,7 @@
 # Takes about an hour, most of it Windows installing itself; you can use your PC meanwhile.
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
+. "$PSScriptRoot\..\hyper-v\interaction.ps1"
 
 function Show-Usage {
     @'
@@ -33,6 +34,8 @@ Options
   -AllowLan          Skip the default Hyper-V rules that restrict LAN access.
   -KeepFailedVM      Keep a failed VM and its files for inspection or manual setup.
                       By default, setup removes them on a provisioning failure.
+  -NonInteractive    Skip confirmation and VMConnect. Cannot use -PromptForPassword.
+                     Place after the script path. The host flag alone is insufficient.
   -DryRun            Validate build inputs and print the plan without changing the host
                       or creating a VM.
   -Help, -?, --help, /?
@@ -51,7 +54,8 @@ Host requirements
 '@
 }
 
-if ($args.Count -eq 0 -or ($args.Count -eq 1 -and $args[0] -in '-Help', '-?', '--help', '/?')) {
+$usageArgs = @($args | Where-Object { $_ -ne '-NonInteractive' })
+if ($args.Count -eq 0 -or ($usageArgs.Count -eq 1 -and $usageArgs[0] -in '-Help', '-?', '--help', '/?')) {
     Show-Usage
     exit 0
 }
@@ -71,9 +75,10 @@ $options = @{
     PromptForPassword = $false
     AllowLan = $false
     KeepFailedVM = $false
+    NonInteractive = $false
     DryRun = $false
 }
-$switchOptions = 'Dev', 'PromptForPassword', 'AllowLan', 'KeepFailedVM', 'DryRun'
+$switchOptions = 'Dev', 'PromptForPassword', 'AllowLan', 'KeepFailedVM', 'DryRun', 'NonInteractive'
 $bound = @{}
 $positionalIso = $null
 try {
@@ -86,6 +91,7 @@ try {
             continue
         }
         $optionName = $Matches.name
+        if ($optionName -eq 'N') { $optionName = 'Name' } # Preserve the original abbreviation.
         $inlineValue = $Matches.value
         $hasColon = $Matches.ContainsKey('value')
         $matchingOptions = @($options.Keys | Where-Object { $_ -eq $optionName })
@@ -123,6 +129,7 @@ try {
     }
     foreach ($key in $bound.Keys) { $options[$key] = $bound[$key] }
 
+    if ($options.NonInteractive -and $options.PromptForPassword) { throw '-NonInteractive cannot be used with -PromptForPassword.' }
     if ([string]::IsNullOrWhiteSpace($options.Iso)) { throw 'Specify the Windows 11 installation ISO with -Iso.' }
     if ([string]::IsNullOrWhiteSpace($options.Root) -or [string]::IsNullOrWhiteSpace($options.Switch)) {
         throw 'The -Root and -Switch values cannot be blank.'
@@ -146,29 +153,32 @@ try {
         AllowLan = $options.AllowLan
         KeepFailedVM = $options.KeepFailedVM
     }
-    & "$here\build-vm.ps1" @buildArgs -ValidateOnly
+    $buildArgs.NonInteractive = $true
+    $buildScope = & "$here\build-vm.ps1" @buildArgs -ValidateOnly -PassThru
 } catch {
     Write-Host "Invalid setup input: $($_.Exception.Message)" -ForegroundColor Red
     Show-Usage
     exit 1
 }
 
-if ($options.DryRun) {
+function Get-SetupPlan {
     $isoPath = (Get-Item -LiteralPath $options.Iso).FullName
     $rootPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($options.Root)
     $vmPath = Join-Path $rootPath $options.Name
     $diskPath = Join-Path $vmPath "$($options.Name).vhdx"
     $answerPath = Join-Path $vmPath 'unattend.iso'
     $credentialPath = Join-Path $rootPath "$($options.Name)-credential.xml"
-    $gpu = if ($options.Gpu) { "A partitionable GPU matching '$($options.Gpu)'" } else { 'The first partitionable GPU with a matching host driver' }
+    $title = if ($options.DryRun) { "Dry run for $($options.Name)" } else { "Provision Windows on $($options.Name)" }
+    $console = if ($options.NonInteractive) { 'Skip VMConnect.' } else { 'Open the VM in VMConnect.' }
+    $gpu = if ($selection) { "$($selection.Name) $($selection.Version)" } elseif ($options.Gpu) { "A partitionable GPU matching '$($options.Gpu)'" } else { 'The first partitionable GPU with a matching host driver' }
     $network = if ($options.AllowLan) { 'Skip the default LAN restrictions (-AllowLan).' } else { 'Apply the default LAN restrictions.' }
     $software = if ($options.Dev) { 'Steam, Visual C++ runtime, Git, Python, and the .NET 8 SDK' } else { 'Steam and the Visual C++ runtime' }
-    $failure = if ($options.KeepFailedVM) { 'Keep the VM and its files for inspection.' } else { 'Remove the VM and files created by setup.' }
+    $failure = if ($options.KeepFailedVM) { 'Keep the VM and its files for inspection.' } else { 'Force off and remove the new VM, its build directory, and its credentials.' }
     $passwordSource = if ($options.PromptForPassword) { 'Prompt for and confirm a password.' } else { 'Generate a random password.' }
 
     @"
-Dry run for $($options.Name)
-Build inputs validated. The setup steps below are a preview.
+$title
+Build inputs validated. The answer ISO contains the initial password.
 
 1. Check host permissions and GPU partition support.
 2. Create a Generation 2 VM with Secure Boot and vTPM.
@@ -187,12 +197,16 @@ Build inputs validated. The setup steps below are a preview.
    Tester password: $passwordSource
 3. Boot into Windows Setup and wait up to 60 minutes for the guest.
 4. Configure GPU sharing. $gpu, share $share.
-   Copy the matching driver into the guest, restart, and wait up to 5 minutes.
-5. Install $software in the guest.
-6. Open the VM in VMConnect.
+   Force a stop, start the VM, copy the matching driver, force a restart, and wait up to 5 minutes.
+5. Install $software, create a public shortcut, set RemoteSigned, and remove guest C:\rig-run\dl.
+6. $console
 
 On provisioning failure: $failure
 "@
+}
+$selection = $null
+if ($options.DryRun) {
+    Get-SetupPlan
     exit 0
 }
 
@@ -214,35 +228,29 @@ if (-not ($admin -or $hvAdmin)) {
 if ([int]$hostOS.BuildNumber -lt 22000) {
     Write-Warning 'GPU partitioning from Windows 10 to a Windows 11 guest depends on the host GPU driver and guest build. A successful host check does not verify guest 3D.'
 }
-& "$here\gpu-setup.ps1" -CheckOnly -Gpu $options.Gpu -Share $share
-'Hyper-V, rights and graphics card: ok'
-
-if ($options.PromptForPassword) {
-    $password = Read-Host 'Password for the guest tester account' -AsSecureString
-    if ($password.Length -eq 0) { throw 'The tester password cannot be empty.' }
-    $confirmation = Read-Host 'Confirm the guest tester password' -AsSecureString
-    if ([pscredential]::new('tester', $password).GetNetworkCredential().Password -cne
-        [pscredential]::new('tester', $confirmation).GetNetworkCredential().Password) {
-        throw 'The tester passwords do not match.'
-    }
-    $buildArgs.TesterPassword = $password
-}
+$selection = & "$here\gpu-setup.ps1" -SelectOnly -Gpu $options.Gpu -NonInteractive
+Confirm-RigAction (Get-SetupPlan) -NonInteractive:$options.NonInteractive
+if ($options.PromptForPassword) { $buildArgs.TesterPassword = Read-RigPassword }
+$buildArgs.ExpectedPlan = $buildScope
+& "$here\gpu-setup.ps1" -CheckOnly -Gpu $options.Gpu -Share $share -ExpectedGpu $selection.Selection -NonInteractive
+'Hyper-V, rights, and graphics card: ok'
 
 Step 'Building the VM'
 & "$here\build-vm.ps1" @buildArgs -AfterBuild {
-    param($vmName, $vmRoot)
+    param($vmName, $vmRoot, $id)
+    $target = @{Name=$vmName; Root=$vmRoot; ExpectedVMId=$id; NonInteractive=$true}
 
     Step 'Windows installs itself (15-45 min)'
-    & "$here\wait-ready.ps1" -Name $vmName -Root $vmRoot -Minutes 60
+    & "$here\wait-ready.ps1" @target -Minutes 60
     if ($LASTEXITCODE -ne 0) { throw 'Windows did not finish. Use -KeepFailedVM on a setup run to keep a failed VM for inspection.' }
 
     Step 'Graphics card'
-    & "$here\gpu-setup.ps1" -Name $vmName -Root $vmRoot -Share $share -Gpu $options.Gpu
-    & "$here\wait-ready.ps1" -Name $vmName -Root $vmRoot -Minutes 5
+    & "$here\gpu-setup.ps1" @target -Share $share -Gpu $options.Gpu -ExpectedGpu $selection.Selection
+    & "$here\wait-ready.ps1" @target -Minutes 5
     if ($LASTEXITCODE -ne 0) { throw 'The VM did not become ready after the graphics restart.' }
 
     Step 'Steam'
-    & "$here\install-guest.ps1" -Name $vmName -Root $vmRoot -Dev:$options.Dev
+    & "$here\install-guest.ps1" @target -Dev:$options.Dev
 }
 
 Step 'Setup summary'
@@ -296,13 +304,15 @@ try {
     Write-Warning "Setup completed, but some VM details could not be read. $($_.Exception.Message)"
 }
 
-& "$here\open-vm.ps1" -Name $options.Name
 Step 'Done'
-'VMConnect launched. If it prompts for a password, use the Enhanced Session Mode toolbar button to switch to Basic Session Mode and see the tester console.'
-' See windows.md file for copy-paste limitations in Basic Session Mode.'
+if (!$options.NonInteractive) {
+    & "$here\open-vm.ps1" -Name $options.Name
+    'VMConnect launched. If it prompts for a password, use the Enhanced Session Mode toolbar button to switch to Basic Session Mode and see the tester console.'
+    'See windows.md file for copy-paste limitations in Basic Session Mode.'
+}
 'Next steps in the guest:'
 '  1. Steam: sign in (best a second account in your Steam Family), install Sea Power'
 '  2. Subscribe to R.A.T.S. Keel on the Workshop, run KeelSetup.exe from its folder'
 '  3. Start the game: resolution 1920x1080, Mod Manager > tick Keel > Accept > Restart'
-'  4. Shut the VM down and save the clean state: windows\clean-copy.ps1 -Save -Yes'
+'  4. Shut down and preview windows\clean-copy.ps1 -Save. Review paths before adding -Yes.'
 'The VM is now ready for testing.'

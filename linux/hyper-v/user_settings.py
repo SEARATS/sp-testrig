@@ -15,7 +15,7 @@ if os.environ.get("SteamAppId") == "1286220":
     if (game / "Sea Power.exe").is_file():
         with (rig / "keel-install.log").open("w") as log:
             subprocess.run(
-                ["bash", str(rig / "rig.sh"), "install-files"],
+                ["bash", str(rig / "rig.sh"), "install-files", "-NonInteractive"],
                 env={**os.environ, "RIG_BEPINEX_ARCHIVE": str(rig / "bepinex.zip")},
                 stdout=log,
                 stderr=subprocess.STDOUT,

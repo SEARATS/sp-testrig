@@ -1,18 +1,29 @@
 # Run on the Hyper-V host as the Windows user who built the rig. The VM must be running.
+# -NonInteractive requires a SecureString -NewPassword or a pending change with -Resume.
 [CmdletBinding(DefaultParameterSetName = 'Change')]
 param(
     [string]$Name = 'RatsTestRig',
     [string]$Root = (Join-Path $HOME 'RatsTestRig'),
     [Parameter(ParameterSetName = 'Change')][securestring]$NewPassword,
-    [Parameter(Mandatory, ParameterSetName = 'Resume')][switch]$Resume
+    [Parameter(ParameterSetName = 'Resume')][switch]$Resume,
+    [switch]$NonInteractive
 )
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot\..\hyper-v\interaction.ps1"
+if (!$Resume -and !$NewPassword -and $NonInteractive) { throw 'Supply -NewPassword as a SecureString or use -Resume.' }
+if ($PSBoundParameters.ContainsKey('NewPassword') -and !$NewPassword.Length) { throw 'The new password cannot be empty.' }
 
-$vm = @(Get-VM -Name $Name | Where-Object Name -eq $Name)
-if ($vm.Count -ne 1 -or $vm[0].State -ne 'Running') { throw "Expected one running VM named '$Name'." }
-$vmId = $vm[0].Id
+$vm = Get-RigTarget $Name
+if ($vm.State -ne 'Running') { throw "Expected one running VM named '$Name'." }
+$vmId = $vm.Id
 $path = (Get-Item -LiteralPath (Join-Path $Root "$Name-credential.xml")).FullName
 $pending = "$path.pending"
+if ($Resume -ne (Test-Path -LiteralPath $pending)) { throw 'Use -Resume only when a pending change exists.' }
+$before = Get-RigFileState @($path,$pending)
+$action = if ($Resume) { 'Resume the pending change to' } else { 'Change' }
+Confirm-RigAction "$action the tester password on Windows $Name ($($vm.Id)) and update automatic sign-in if enabled. Replace $path after verification." -NonInteractive:$NonInteractive
+if (!$Resume -and !$NewPassword) { $NewPassword = Read-RigPassword }
+if ((Get-RigTarget $Name $vm.Id).State -ne 'Running') { throw "Restart $Name and review the password change." }
 
 $updateGuest = {
     param([securestring]$Password, [bool]$UpdateAccount)
@@ -98,6 +109,7 @@ $keepPending = $false
 $lock = [IO.FileStream]::new("$path.lock", [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite,
     [IO.FileShare]::None, 4096, [IO.FileOptions]::DeleteOnClose)
 try {
+    Assert-RigUnchanged $before (Get-RigFileState @($path,$pending)) 'The credential or pending change'
     if (Test-Path -LiteralPath (Join-Path (Join-Path $Root $Name) 'disk-switch.json')) {
         throw 'Finish the interrupted clean-copy operation before changing the password.'
     }
@@ -118,15 +130,6 @@ try {
         }
     } else {
         if (Test-Path -LiteralPath $pending) { throw 'A pending password change exists. Run this script with -Resume to finish it.' }
-        if (-not $NewPassword) {
-            $NewPassword = Read-Host 'New password for tester' -AsSecureString
-            $confirmation = Read-Host 'Confirm new password' -AsSecureString
-            if ([pscredential]::new('tester', $NewPassword).GetNetworkCredential().Password -cne
-                [pscredential]::new('tester', $confirmation).GetNetworkCredential().Password) {
-                throw 'The passwords do not match.'
-            }
-        }
-        if ($NewPassword.Length -eq 0) { throw 'The new password cannot be empty.' }
         $replacement = [pscredential]::new($current.UserName, $NewPassword)
         if ($replacement.GetNetworkCredential().Password -ceq $current.GetNetworkCredential().Password) {
             throw 'Choose a password different from the current password.'

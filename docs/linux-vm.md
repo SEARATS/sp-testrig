@@ -23,6 +23,8 @@ On a fresh Windows Pro host, an administrator can enable Hyper-V with `Enable-Wi
 
 ## Build
 
+Interactive builds show the target and consequences and ask for confirmation before hashing the ISO or starting WSL. Press Enter to cancel. For authorized automation, add `-NonInteractive` after the script path. Missing inputs fail immediately. `-DryRun`, `-CheckOnly`, `-ShowInfo`, and help still work without confirmation. Dry runs still verify the ISO. A failed build can leave a VM, credentials, keys, or generated media. Check the paths before retrying.
+
 Run `.\hyper-v\setup-network.ps1` once on the host in administrator PowerShell before building either rig. [Network setup](hyper-v-network.md)
 
 From the repository root in Windows PowerShell, run `.\linux\hyper-v\build-vm.ps1 -Help` for all modes, options, defaults and examples. Running the script with no arguments displays the same guide.
@@ -69,6 +71,10 @@ From the repository root in Windows PowerShell, run `.\linux\hyper-v\build-vm.ps
 7. Launch Sea Power from Steam, enable Keel in the game's **Mods** menu, quit, and launch it again from Steam. Press **Ctrl+Shift+K** to check that Keel lists your mods as running. [Mission test checklist](testing.md)
 
 ## Day to day
+
+For automation, `guest.ps1 -NonInteractive` needs `-Command` or `-ConnectionInfo`. Commands use SSH batch mode without terminal input. Supply `-PasswordInput` only for an explicit command that reads secure input. The audio console is interactive. To change a password unattended, supply a SecureString `-NewPassword` or resume a pending change with `-Resume`.
+
+**Change for disk scripts.** With `-Yes`, the helper now asks once. For authorized automation, first preview without `-Yes`, verify the disk paths and VM ID, then repeat with `-VMId <reviewed-ID> -Yes -NonInteractive`. Removal requires the exact ID. A changed selection stops the operation. Review it again before retrying.
 
 To find the paths for an existing rig, run this from the repository root in Windows PowerShell. It also works when the VM is off. For a custom VM name, add `-Name YourRig`.
 

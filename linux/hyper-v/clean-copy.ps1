@@ -1,8 +1,13 @@
 <#
 .SYNOPSIS
 Save an offline Ubuntu baseline, reset the working disk and password, or remove the entire rig.
+.DESCRIPTION
+Omit -Yes to preview. With -Yes, confirm once or pass -NonInteractive for
+authorized automation. Removal also requires the exact -VMId from the preview.
+.PARAMETER NonInteractive
+Never prompt. Does not imply -Yes.
 .EXAMPLE
-.\linux\hyper-v\clean-copy.ps1 -Save -Yes
+.\linux\hyper-v\clean-copy.ps1 -Save -Yes -NonInteractive
 .EXAMPLE
 .\linux\hyper-v\clean-copy.ps1 -Restore -Yes
 .EXAMPLE
@@ -12,15 +17,20 @@ Save an offline Ubuntu baseline, reset the working disk and password, or remove 
 param(
     [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$')][string]$Name = 'RatsLinuxRig',
     [string]$Root,
-    [Parameter(ParameterSetName='Save',Mandatory)][switch]$Save,
+    [Parameter(ParameterSetName='Save')][switch]$Save,
     [Parameter(ParameterSetName='Restore')][switch]$Restore,
-    [Parameter(ParameterSetName='Remove',Mandatory)][switch]$Remove,
+    [Parameter(ParameterSetName='Remove')][switch]$Remove,
     [guid]$VMId,
-    [switch]$Yes
+    [switch]$Yes,
+    [switch]$NonInteractive
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\..\..\hyper-v\rig-disks.ps1"
 . "$PSScriptRoot\..\..\hyper-v\rig-retirement.ps1"
+if (($PSBoundParameters.ContainsKey('Remove') -and !$Remove) -or ($PSBoundParameters.ContainsKey('Save') -and !$Save)) {
+    throw 'Omit disabled operation switches and specify the intended operation.'
+}
+if ($Remove -and $Yes -and !$VMId) { throw 'Pass the VM ID shown by the removal preview.' }
 $matchesVm = @(Get-VM | Where-Object Name -eq $Name)
 if ($matchesVm.Count -gt 1) { throw "Multiple VMs named $Name." }
 $vm = $matchesVm | Select-Object -First 1
@@ -41,12 +51,11 @@ if ($vm) {
     }
 }
 if ($Remove) {
-    if ($Yes -and !$VMId) { throw 'Pass the VM ID shown by the removal preview.' }
     $id = if ($vm) { $vm.Id } else { $VMId }
-    Invoke-RigRetirement -VM $vm -Id $id -Name $Name -Dir $dir -Credential $cred -GeneratedIso (Join-Path $dir 'installer.iso') -SourceIso $info.SourceIso -Apply:$Yes
+    Invoke-RigRetirement -VM $vm -Id $id -Name $Name -Dir $dir -Credential $cred -GeneratedIso (Join-Path $dir 'installer.iso') -SourceIso $info.SourceIso -Apply:$Yes -NonInteractive:$NonInteractive
     return
 }
 $tester = Import-Clixml -LiteralPath $cred
 if ($tester -isnot [pscredential] -or $tester.UserName -cne 'tester') { throw "Invalid tester credential at $cred." }
 $operation = if ($Save) { 'Save' } else { 'Restore' }
-Invoke-RigBaseline -VM $vm -Dir $dir -Credential $cred -Operation $operation -Apply:$Yes
+Invoke-RigBaseline -VM $vm -Dir $dir -Credential $cred -Operation $operation -Apply:$Yes -NonInteractive:$NonInteractive
