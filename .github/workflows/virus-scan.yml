@@ -1,0 +1,31 @@
+name: Virus scan
+
+# The one virus scan of all Sea Power repositories: https://github.com/SEARATS/sp-actions#scan-a-release
+# It saves its result as virus-scan.json on the release. A release that is not clean goes back to draft.
+# Before anyone sees a release: save it as a draft, run this by hand with its tag, then publish.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag, also of a draft (e.g. v1.2.0)
+        required: true
+      restore:
+        type: boolean
+        description: Publish a release again that was pulled back, if it passes now
+        default: false
+
+permissions:
+  contents: write      # sees drafts, saves the result, turns a release back into a draft
+
+jobs:
+  scan:
+    uses: SEARATS/sp-actions/.github/workflows/scan-release.yml@419c6abd084efcdcc35c80bcad4cc03635122479 # v1.1.0
+    with:
+      tag: ${{ github.event.release.tag_name || inputs.tag }}
+      pull-back: ${{ github.event_name == 'release' }}
+      restore: ${{ github.event_name == 'workflow_dispatch' && inputs.restore }}
+      allow-empty: true      # the kit is its source code, a release has no files
+    secrets:
+      vt-key: ${{ secrets.VT_API_KEY }}
